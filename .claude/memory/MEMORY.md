@@ -1,0 +1,2 @@
+- [Gitee push shorthand](gitee-push-shorthand.md) — "git一下/推送"=commit+push到Gitee，凭据已存无需再输入，仓库 main 分支
+- [VBS 启动脚本隐藏窗口坑](vbs-launcher-hidden-window-bug.md) — windowStyle 必须传1不能传0，否则Electron主窗口永不显示
