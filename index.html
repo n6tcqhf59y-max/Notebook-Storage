@@ -1,0 +1,181 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>文本管理器</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    background:
+      radial-gradient(1200px 800px at 15% -10%, rgba(90,110,160,0.35), transparent 60%),
+      radial-gradient(1000px 700px at 110% 10%, rgba(140,90,160,0.25), transparent 55%),
+      linear-gradient(160deg, #15161d 0%, #1b1c26 55%, #101116 100%);
+    color: #eef1f6;
+    user-select: none;
+  }
+
+  *::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+  *::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
+  *::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+  *::-webkit-scrollbar-thumb {
+    background: rgba(255,255,255,0.18); background-clip: padding-box;
+    border: 3px solid transparent; border-radius: 99px;
+  }
+  *:hover::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.32); background-clip: padding-box; border-width: 1.5px; }
+
+  .app { display: flex; height: 100%; padding: 16px; gap: 16px; box-sizing: border-box; }
+
+  /* --- sidebar ------------------------------------------------------------ */
+  .sidebar {
+    flex: none; width: 260px;
+    display: flex; flex-direction: column;
+    border-radius: 18px; overflow: hidden;
+    background: rgba(20, 22, 30, 0.55);
+    backdrop-filter: blur(24px) saturate(1.3);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.12),
+      inset 0 0 0 1px rgba(255,255,255,0.05),
+      0 20px 50px rgba(0,0,0,0.35);
+  }
+  .sb-head {
+    flex: none; display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 14px 10px;
+  }
+  .sb-title { font-size: 13px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: rgba(255,255,255,0.55); }
+  .sb-add {
+    cursor: pointer; border: 0; background: rgba(255,255,255,0.08);
+    color: rgba(255,255,255,0.85); font-size: 17px; line-height: 1;
+    width: 26px; height: 26px; border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+    transition: background .15s, color .15s;
+  }
+  .sb-add:hover { background: rgba(127,209,185,0.25); color: #fff; }
+
+  .sb-search-wrap { flex: none; padding: 2px 12px 10px; }
+  .sb-search {
+    width: 100%; box-sizing: border-box; padding: 7px 10px;
+    border-radius: 9px; border: 1px solid rgba(255,255,255,0.08);
+    background: rgba(0,0,0,0.22); color: #eef1f6; font-size: 12.5px;
+    outline: none;
+  }
+  .sb-search:focus { border-color: rgba(127,209,185,0.5); }
+  .sb-search::placeholder { color: rgba(255,255,255,0.32); }
+
+  .sb-list { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
+  .sb-empty { padding: 22px 12px; color: rgba(255,255,255,0.35); font-size: 12.5px; line-height: 1.7; text-align: center; }
+
+  .note-row {
+    position: relative; padding: 9px 10px; margin-bottom: 3px;
+    border-radius: 10px; cursor: pointer;
+    border-left: 2px solid transparent;
+    transition: background-color .12s, border-color .12s;
+  }
+  .note-row:hover { background: rgba(255,255,255,0.06); }
+  .note-row.on { background: rgba(127,209,185,0.12); border-left-color: #7fd1b9; }
+  .note-title {
+    font-size: 13.5px; color: #e7eaf0; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .note-time { margin-top: 2px; font-size: 11px; color: rgba(255,255,255,0.34); }
+  .note-title-input {
+    width: 100%; box-sizing: border-box; font: inherit; font-size: 13.5px;
+    color: #fff; background: rgba(0,0,0,0.3); border: 1px solid rgba(127,209,185,0.5);
+    border-radius: 6px; padding: 2px 5px; outline: none;
+  }
+
+  /* --- editor pane ---------------------------------------------------------- */
+  .editor-pane {
+    flex: 1; min-width: 0; position: relative;
+    border-radius: 18px; overflow: hidden;
+    background: rgba(16, 18, 24, 0.45);
+    backdrop-filter: blur(20px) saturate(1.25);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.10),
+      inset 0 0 0 1px rgba(255,255,255,0.05),
+      0 20px 50px rgba(0,0,0,0.3);
+    display: flex; flex-direction: column;
+  }
+  .editor-empty {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+    color: rgba(255,255,255,0.32); font-size: 13.5px;
+  }
+  .editor-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .editor-meta { flex: none; padding: 16px 26px 0; font-size: 11.5px; color: rgba(255,255,255,0.32); }
+  .editor {
+    flex: 1; overflow-y: auto; padding: 10px 26px 26px;
+    font-size: 14.5px; line-height: 1.75; color: #eef1f6;
+    user-select: text; cursor: text; outline: none;
+  }
+  .editor:empty::before {
+    content: attr(data-placeholder); color: rgba(255,255,255,0.28);
+  }
+  .editor img.note-img {
+    display: block; max-width: 320px; max-height: 320px;
+    object-fit: contain; border-radius: 8px; margin: 8px 0;
+    cursor: zoom-in;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+  }
+  .editor img.note-img.full { max-width: none; max-height: none; cursor: zoom-out; }
+
+  /* --- hover bubble: full title ------------------------------------------- */
+  .hovertip {
+    position: fixed; z-index: 40; pointer-events: none;
+    padding: 10px 14px; border-radius: 12px; max-width: 320px;
+    background: rgba(20, 24, 34, 0.75); backdrop-filter: blur(20px) saturate(1.35);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.22),
+      inset 0 0 0 1px rgba(255,255,255,0.08),
+      0 12px 30px rgba(0,0,0,0.42);
+    color: #fff; font-size: 13px; line-height: 1.55;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.55);
+    opacity: 0; transform: translateY(-3px); visibility: hidden;
+    transition: opacity .14s ease, transform .14s ease;
+  }
+  .hovertip.show { opacity: 1; transform: none; visibility: visible; }
+  .tip-head { white-space: pre-wrap; overflow-wrap: break-word; }
+
+  /* --- right-click menu ----------------------------------------------------- */
+  .ctx-menu {
+    position: fixed; z-index: 50; min-width: 120px; padding: 5px;
+    background: rgba(24, 26, 32, 0.85); backdrop-filter: blur(18px) saturate(1.3);
+    border: 1px solid rgba(255,255,255,0.12); border-radius: 10px;
+    box-shadow: 0 12px 34px rgba(0,0,0,0.45);
+    font-size: 13px;
+  }
+  .ctx-item {
+    padding: 8px 10px; border-radius: 7px; cursor: pointer;
+    color: #e7451f; white-space: nowrap;
+  }
+  .ctx-item:hover { background: rgba(232, 68, 54, 0.16); }
+</style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="sb-head">
+        <span class="sb-title">文本管理器</span>
+        <button class="sb-add" id="btnNew" title="新建文本">+</button>
+      </div>
+      <div class="sb-search-wrap">
+        <input type="text" id="searchInput" class="sb-search" placeholder="搜索标题或正文…">
+      </div>
+      <div class="sb-list" id="noteList"></div>
+    </aside>
+    <main class="editor-pane">
+      <div class="editor-empty" id="editorEmpty">还没有文本，点左上角「+」新建一个</div>
+      <div class="editor-wrap" id="editorWrap" style="display:none">
+        <div class="editor-meta" id="editorMeta"></div>
+        <div class="editor" id="editor" contenteditable="true" spellcheck="false" data-placeholder="开始输入…"></div>
+      </div>
+    </main>
+  </div>
+
+  <div class="hovertip" id="hovertip"><div class="tip-head" id="tipHead"></div></div>
+  <div class="ctx-menu" id="ctxMenu" style="display:none">
+    <div class="ctx-item" id="ctxDelete">删除</div>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>
