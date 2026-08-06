@@ -1,2 +1,4 @@
 - [Gitee push shorthand](gitee-push-shorthand.md) — "git一下/推送"=commit+push到Gitee，凭据已存无需再输入，仓库 main 分支
 - [VBS 启动脚本隐藏窗口坑](vbs-launcher-hidden-window-bug.md) — windowStyle 必须传1不能传0，否则Electron主窗口永不显示
+- [透明窗口不能破坏DPI缩放](transparent-window-must-keep-dpi-scaling.md) — 用 titleBarStyle:'hidden' 而非 frame:false，禁止手写像素级窗管
+- [ClaudeZy 玻璃效果实现](claudezy-glass-implementation.md) — 源码在 E:\projects\claudezy，磨砂靠截屏模糊而非系统 acrylic

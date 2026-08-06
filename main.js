@@ -116,7 +116,16 @@ function createWindow() {
     height: 720,
     minWidth: 640,
     minHeight: 420,
-    backgroundColor: '#14151c',
+    // 真透明：桌面原样透出，不经过 DWM 的材质层，所以没有 acrylic 那层灰调。
+    // 代价是拿不到系统绘制的模糊——想要毛玻璃只能自己截屏再模糊（ClaudeZy 的做法），
+    // 这里不做，保持"清玻璃"。
+    transparent: true,
+    backgroundColor: '#00000000',
+    // 刻意不用 frame:false：那会让 Windows 一并收回缩放手柄和贴边分屏，
+    // 就得自己按像素重写窗口管理，而手写的像素逻辑正是跟不上系统显示缩放的根源。
+    // titleBarStyle:'hidden' 只摘掉标题栏，窗口边框和 DPI 缩放仍归系统管。
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#00000000', symbolColor: '#e8ecf4', height: 38 },
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

@@ -7,12 +7,24 @@
   html, body {
     margin: 0; height: 100%; overflow: hidden;
     font-family: "Segoe UI", system-ui, sans-serif;
-    background:
-      radial-gradient(1200px 800px at 15% -10%, rgba(90,110,160,0.35), transparent 60%),
-      radial-gradient(1000px 700px at 110% 10%, rgba(140,90,160,0.25), transparent 55%),
-      linear-gradient(160deg, #15161d 0%, #1b1c26 55%, #101116 100%);
+    /* 必须一路透到底：窗口是 transparent 的，这里但凡有底色就会把桌面挡住 */
+    background: transparent;
     color: #eef1f6;
     user-select: none;
+  }
+  body { display: flex; flex-direction: column; }
+
+  /* --- titlebar ------------------------------------------------------------ */
+  /* 标题栏被隐藏后窗口就没地方可拖了，这条空白带就是拖拽把手；
+     系统的最小化/最大化/关闭按钮由 titleBarOverlay 悬浮在它右端。 */
+  .titlebar {
+    flex: none; height: 38px;
+    display: flex; align-items: center; padding: 0 16px;
+    -webkit-app-region: drag;
+  }
+  .tb-title {
+    font-size: 12px; font-weight: 600; letter-spacing: .12em;
+    color: rgba(255,255,255,0.42);
   }
 
   *::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
@@ -24,14 +36,14 @@
   }
   *:hover::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.32); background-clip: padding-box; border-width: 1.5px; }
 
-  .app { display: flex; height: 100%; padding: 16px; gap: 16px; box-sizing: border-box; }
+  .app { display: flex; flex: 1; min-height: 0; padding: 0 16px 16px; gap: 16px; box-sizing: border-box; }
 
   /* --- sidebar ------------------------------------------------------------ */
   .sidebar {
     flex: none; width: 260px;
     display: flex; flex-direction: column;
     border-radius: 18px; overflow: hidden;
-    background: rgba(20, 22, 30, 0.55);
+    background: rgba(20, 22, 30, 0.32);
     backdrop-filter: blur(24px) saturate(1.3);
     box-shadow:
       inset 0 1px 0 rgba(255,255,255,0.12),
@@ -88,7 +100,7 @@
   .editor-pane {
     flex: 1; min-width: 0; position: relative;
     border-radius: 18px; overflow: hidden;
-    background: rgba(16, 18, 24, 0.45);
+    background: rgba(16, 18, 24, 0.26);
     backdrop-filter: blur(20px) saturate(1.25);
     box-shadow:
       inset 0 1px 0 rgba(255,255,255,0.10),
@@ -151,10 +163,11 @@
 </style>
 </head>
 <body>
+  <div class="titlebar"><span class="tb-title">文本管理器</span></div>
   <div class="app">
     <aside class="sidebar">
       <div class="sb-head">
-        <span class="sb-title">文本管理器</span>
+        <span class="sb-title">文本列表</span>
         <button class="sb-add" id="btnNew" title="新建文本">+</button>
       </div>
       <div class="sb-search-wrap">
