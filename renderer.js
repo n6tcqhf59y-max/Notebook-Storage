@@ -14,6 +14,20 @@
   const state = { notes: [], selectedId: null };
   let saveTimer = null;
 
+  const DAY_MS = 24 * 3600 * 1000;
+  // 收纳区的保留期。计时从**收纳那一刻**（archivedAt）开始，而不是从最后一次
+  // 编辑开始——否则一条三个月前写的笔记今天刚收进去，下一次扫描就没了。
+  const ARCHIVE_KEEP_MS = 7 * DAY_MS;
+  // 收纳区是否折叠。只存在于运行期、不落盘：每次打开都从收起状态开始，
+  // 收纳区本来就不该抢主列表的注意力。
+  let archiveCollapsed = true;
+
+  // 还能待几天。用向上取整，这样刚收进去显示的是"还剩 7 天"而不是 6 天。
+  function daysLeft(note) {
+    if (typeof note.archivedAt !== 'number') return 7;
+    return Math.max(0, Math.ceil((ARCHIVE_KEEP_MS - (Date.now() - note.archivedAt)) / DAY_MS));
+  }
+
   function scheduleSave() {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
@@ -108,53 +122,173 @@
     ctxMenu.dataset.id = id;
   }
 
+  function buildRow(note, isArchived) {
+    const row = document.createElement('div');
+    row.className = 'note-row'
+      + (note.id === state.selectedId ? ' on' : '')
+      + (isArchived ? ' archived' : '');
+    row.dataset.id = note.id;
+
+    const main = document.createElement('div');
+    main.className = 'note-main';
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'note-title';
+    titleEl.textContent = note.title;
+
+    const timeEl = document.createElement('div');
+    timeEl.className = 'note-time';
+    timeEl.textContent = formatTime(note.updatedAt);
+
+    // 到期是静默删除的，所以剩余天数必须一直摆在明面上，
+    // 否则东西哪天没的用户完全无从察觉。
+    if (isArchived) {
+      const left = daysLeft(note);
+      const leftEl = document.createElement('span');
+      leftEl.className = 'note-left' + (left <= 1 ? ' soon' : '');
+      leftEl.textContent = `· 还剩 ${left} 天`;
+      timeEl.appendChild(leftEl);
+    }
+
+    main.appendChild(titleEl);
+    main.appendChild(timeEl);
+
+    const btns = document.createElement('div');
+    btns.className = 'note-btns';
+    const btnX = document.createElement('button');
+    btnX.className = 'note-x';
+    btnX.textContent = '✕';
+    btnX.title = '删除';
+    const btnPin = document.createElement('button');
+    btnPin.className = 'note-pin';
+    btnPin.textContent = '✓';
+    btnPin.title = isArchived ? '移出收纳' : '收纳';
+    btns.appendChild(btnX);
+    btns.appendChild(btnPin);
+
+    row.appendChild(main);
+    row.appendChild(btns);
+
+    row.addEventListener('click', () => selectNote(note.id));
+    // 按钮上的点击不能冒泡成"选中这一行"：删掉之后再去选它没有意义，
+    // 收纳后行会换个位置，选中态跟着跳也很怪。
+    btnX.addEventListener('click', (e) => { e.stopPropagation(); removeNote(note.id); });
+    btnPin.addEventListener('click', (e) => { e.stopPropagation(); toggleArchive(note.id); });
+    titleEl.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      startRename(note, titleEl);
+    });
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      showCtxMenu(e.clientX, e.clientY, note.id);
+    });
+    attachTooltip(titleEl, () => note.title);
+
+    return row;
+  }
+
   function renderList(filter) {
     noteList.innerHTML = '';
     const q = (filter || '').trim().toLowerCase();
-    let list = state.notes.slice().sort((a, b) => b.updatedAt - a.updatedAt);
-    if (q) {
-      list = list.filter((n) => {
-        const plain = (n.title + ' ' + n.content.replace(/<[^>]+>/g, ' ')).toLowerCase();
-        return plain.includes(q);
-      });
-    }
-    if (list.length === 0) {
+    const match = (n) => {
+      if (!q) return true;
+      const plain = (n.title + ' ' + n.content.replace(/<[^>]+>/g, ' ')).toLowerCase();
+      return plain.includes(q);
+    };
+
+    const sorted = state.notes.slice().sort((a, b) => b.updatedAt - a.updatedAt);
+    const active = sorted.filter((n) => !n.archived && match(n));
+    const archived = sorted.filter((n) => n.archived && match(n));
+
+    if (active.length === 0 && archived.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'sb-empty';
       empty.textContent = state.notes.length === 0 ? '还没有文本' : '没有匹配的结果';
       noteList.appendChild(empty);
       return;
     }
-    for (const note of list) {
-      const row = document.createElement('div');
-      row.className = 'note-row' + (note.id === state.selectedId ? ' on' : '');
-      row.dataset.id = note.id;
 
-      const titleEl = document.createElement('div');
-      titleEl.className = 'note-title';
-      titleEl.textContent = note.title;
+    for (const note of active) noteList.appendChild(buildRow(note, false));
 
-      const timeEl = document.createElement('div');
-      timeEl.className = 'note-time';
-      timeEl.textContent = formatTime(note.updatedAt);
-
-      row.appendChild(titleEl);
-      row.appendChild(timeEl);
-
-      row.addEventListener('click', () => selectNote(note.id));
-      titleEl.addEventListener('dblclick', (e) => {
-        e.stopPropagation();
-        startRename(note, titleEl);
+    if (archived.length) {
+      // 搜索有命中就强制展开：搜了半天却因为收纳区收着而看不到结果，
+      // 用户只会以为没搜到。
+      const collapsed = archiveCollapsed && !q;
+      const toggle = document.createElement('div');
+      toggle.className = 'arch-toggle' + (collapsed ? ' collapsed' : '');
+      toggle.innerHTML = '<span class="arch-caret">▾</span>';
+      const label = document.createElement('span');
+      label.textContent = `收纳（${archived.length}）`;
+      toggle.appendChild(label);
+      toggle.addEventListener('click', () => {
+        archiveCollapsed = !archiveCollapsed;
+        renderList(searchInput.value);
       });
-      row.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        showCtxMenu(e.clientX, e.clientY, note.id);
-      });
-      attachTooltip(titleEl, () => note.title);
+      noteList.appendChild(toggle);
 
-      noteList.appendChild(row);
+      if (!collapsed) {
+        for (const note of archived) noteList.appendChild(buildRow(note, true));
+      }
     }
   }
+
+  // --- 收纳 / 删除 ------------------------------------------------------------
+
+  function toggleArchive(id) {
+    const note = state.notes.find((n) => n.id === id);
+    if (!note) return;
+    if (note.archived) {
+      delete note.archived;
+      delete note.archivedAt;
+    } else {
+      note.archived = true;
+      note.archivedAt = Date.now();
+    }
+    // 刻意不动 updatedAt：收纳是整理动作而不是编辑，改了会把这条顶到列表最前面。
+    scheduleSave();
+    renderList(searchInput.value);
+    renderEditor();
+  }
+
+  function removeNote(id) {
+    const note = state.notes.find((n) => n.id === id);
+    if (!note) return;
+    const ok = confirm(`确定删除「${note.title}」吗？此操作不可撤销。`);
+    if (!ok) return;
+    state.notes = state.notes.filter((n) => n.id !== id);
+    if (state.selectedId === id) {
+      const rest = state.notes.filter((n) => !n.archived).sort((a, b) => b.updatedAt - a.updatedAt);
+      state.selectedId = rest[0] ? rest[0].id : null;
+    }
+    scheduleSave();
+    renderList(searchInput.value);
+    renderEditor();
+  }
+
+  // 清掉收纳超过 7 天的条目。开机跑一次 + 每小时跑一次，
+  // 7 天的粒度不需要比这更密。
+  function sweepArchived() {
+    const now = Date.now();
+    const before = state.notes.length;
+    const survivors = state.notes.filter((n) => {
+      if (!n.archived) return true;
+      // 没有时间戳的（手工改过数据、或旧版本存下来的）当场补一个起点，
+      // 而不是按"已经过期"直接删掉——那等于凭一个缺失字段销毁用户数据。
+      if (typeof n.archivedAt !== 'number') { n.archivedAt = now; return true; }
+      return now - n.archivedAt < ARCHIVE_KEEP_MS;
+    });
+    if (survivors.length === before) return false;
+    state.notes = survivors;
+    if (!state.notes.some((n) => n.id === state.selectedId)) {
+      const rest = state.notes.filter((n) => !n.archived).sort((a, b) => b.updatedAt - a.updatedAt);
+      state.selectedId = rest[0] ? rest[0].id : null;
+    }
+    scheduleSave();
+    renderList(searchInput.value);
+    renderEditor();
+    return true;
+  }
+  setInterval(sweepArchived, 3600000);
 
   // --- editor -----------------------------------------------------------------
 
@@ -286,28 +420,21 @@
     e.stopPropagation();
     const id = ctxMenu.dataset.id;
     ctxMenu.style.display = 'none';
-    const note = state.notes.find((n) => n.id === id);
-    if (!note) return;
-    const ok = confirm(`确定删除「${note.title}」吗？此操作不可撤销。`);
-    if (!ok) return;
-    state.notes = state.notes.filter((n) => n.id !== id);
-    if (state.selectedId === id) {
-      const rest = state.notes.slice().sort((a, b) => b.updatedAt - a.updatedAt);
-      state.selectedId = rest[0] ? rest[0].id : null;
-    }
-    scheduleSave();
-    renderList(searchInput.value);
-    renderEditor();
+    removeNote(id);
   });
 
   // --- boot -----------------------------------------------------------------
 
   window.notesAPI.load().then((data) => {
     state.notes = (data && data.notes) || [];
-    if (state.notes.length) {
-      state.selectedId = state.notes.slice().sort((a, b) => b.updatedAt - a.updatedAt)[0].id;
-    }
+    // 默认选中最近改过的**未收纳**条目：收纳区是准备丢掉的东西，
+    // 一开程序就停在那上面不合理。
+    const first = state.notes.filter((n) => !n.archived).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    if (first) state.selectedId = first.id;
     renderList('');
     renderEditor();
+    // 开机扫一次过期的收纳条目。放在首次渲染之后，这样即便清理动作
+    // 触发了重绘，用户看到的也是已经清理干净的列表。
+    sweepArchived();
   });
 })();

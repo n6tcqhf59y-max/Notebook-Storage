@@ -4,6 +4,16 @@
 <meta charset="utf-8">
 <title>文本管理器</title>
 <style>
+  :root {
+    /* Ctrl+滚轮 调整。所有字号都乘这个系数，缩放才是整体的而不是零散几处。 */
+    --fontScale: 1;
+    /* 侧栏宽度，由中间那条分隔条拖动。收起时置 0。 */
+    --sideW: 260px;
+    /* 模块之间以及模块到窗口边的留白。分隔条自己就占这么宽，
+       所以 .app 不再用 gap——否则收起侧栏后会多出一段空隙。 */
+    --gutter: 16px;
+  }
+
   html, body {
     margin: 0; height: 100%; overflow: hidden;
     font-family: "Segoe UI", system-ui, sans-serif;
@@ -14,18 +24,62 @@
   }
   body { display: flex; flex-direction: column; }
 
+  /* --- 玻璃画布 ------------------------------------------------------------ */
+  /* 整块玻璃（含两个模块的折射）都画在这张画布上，它铺满窗口并沉在所有
+     内容之下。pointer-events:none 让它完全不参与命中测试，否则会把
+     标题栏的拖拽区和按钮全部吃掉。 */
+  #glass {
+    position: fixed; inset: 0; width: 100%; height: 100%;
+    z-index: 0; pointer-events: none;
+  }
+  /* 内容层必须显式抬到画布之上；不写 z-index 的话它们和 canvas 同级，
+     后出现的 canvas 会盖在前面的 DOM 上。 */
+  .titlebar, .app { position: relative; z-index: 1; }
+
   /* --- titlebar ------------------------------------------------------------ */
-  /* 标题栏被隐藏后窗口就没地方可拖了，这条空白带就是拖拽把手；
-     系统的最小化/最大化/关闭按钮由 titleBarOverlay 悬浮在它右端。 */
+  /* 标题栏被隐藏后窗口就没地方可拖了，这条空白带就是拖拽把手。
+     刻意不放标题文字：窗口本身就该像一块干净的玻璃。
+     app-region:drag 让 Chromium 在命中测试里把这块报成 HTCAPTION，于是
+     移动、双击最大化、拖到边缘吸附全归 Windows 管，这里一行 JS 都不用写。 */
   .titlebar {
     flex: none; height: 38px;
-    display: flex; align-items: center; padding: 0 16px;
     -webkit-app-region: drag;
   }
-  .tb-title {
-    font-size: 12px; font-weight: 600; letter-spacing: .12em;
-    color: rgba(255,255,255,0.42);
+
+  /* --- 窗口按钮 ------------------------------------------------------------ */
+  /* 照 ClaudeZy 那套：没有常驻底色，图标直接坐在窗口边上，只有 hover 时
+     才浮出一点半透明底。因为背后没有玻璃板托着它撑对比度，所以自适应的
+     是**描边颜色**——glass.js 量按钮底下的亮度，亮就翻成深色墨。 */
+  .controls {
+    position: fixed; z-index: 6; top: 8px; right: 16px;
+    display: flex; gap: 4px;
+    -webkit-app-region: no-drag;   /* 必须压过 .titlebar 的 drag，否则按钮点不动 */
+    --ink: rgba(255,255,255,0.92);
+    --ink-shadow: drop-shadow(0 1px 2px rgba(0,0,0,0.5)) drop-shadow(0 0 3px rgba(0,0,0,0.3));
   }
+  .ctl {
+    width: 34px; height: 34px; padding: 0;
+    background: transparent; border: 0; cursor: pointer;
+    border-radius: 9px; transition: background 130ms ease;
+  }
+  .ctl svg { width: 100%; height: 100%; display: block; filter: var(--ink-shadow); transition: filter .3s ease; }
+  .ctl svg path, .ctl svg rect {
+    fill: none; stroke: var(--ink);
+    stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round;
+    transition: stroke .3s ease;
+  }
+  .ctl:hover { background: rgba(255,255,255,0.14); }
+  .controls.dark-ink .ctl:hover { background: rgba(0,0,0,0.12); }
+  /* 关闭键 hover 一律画成实心红：不管壁纸什么样，白墨压在红上都最清楚。 */
+  .ctl.close:hover { background: rgba(232,68,54,0.85); }
+  .ctl.close:hover svg path { stroke: rgba(255,255,255,0.96); }
+  .ctl:active { transform: translateY(1px); }
+  /* 最大化和还原是同一个按钮的两副面孔，靠 body 上的状态类切换。
+     选择器必须带上 .ctl —— 上面 `.ctl svg { display:block }` 的特异性是
+     (0,2,0)，光写 `.ico-restore` 只有 (0,1,0)，压不住它，两个图标会同时露出来。 */
+  .ctl .ico-restore { display: none; }
+  body.win-max .ctl .ico-max { display: none; }
+  body.win-max .ctl .ico-restore { display: block; }
 
   *::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
   *::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
@@ -36,28 +90,50 @@
   }
   *:hover::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.32); background-clip: padding-box; border-width: 1.5px; }
 
-  .app { display: flex; flex: 1; min-height: 0; padding: 0 16px 16px; gap: 16px; box-sizing: border-box; }
+  .app {
+    display: flex; flex: 1; min-height: 0;
+    padding: 0 var(--gutter) var(--gutter); box-sizing: border-box;
+  }
+
+  /* --- 模块外观 ------------------------------------------------------------ */
+  /* 模块就是普通的 CSS 磨砂玻璃，跟 ClaudeZy 的 .pane 一模一样。
+     这里的 backdrop-filter 是**有效**的——它糊的不是窗口背后的桌面
+     （那个够不着），而是 #glass 画布上已经画好的那份背景。
+     刻意不走 shader 的卡片玻璃：那套会在四周做二次弯曲和边缘高光，
+     看起来像一圈鼓起来的气泡边，不是这个东西该有的样子。
+     background-color 由 glass.js 按背景亮度实时调（autoDarken），
+     所以这里写的只是暗背景下的基准值。 */
+  .pane {
+    border-radius: 18px;
+    overflow: hidden;
+    backdrop-filter: blur(26px) saturate(1.3);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.14),
+      inset 0 0 0 1px rgba(255,255,255,0.05),
+      0 24px 60px rgba(0,0,0,0.35);
+    /* 缓动而不是跳变：背景亮度是渐变的，底色也该跟着渐变。 */
+    transition: background-color .25s ease, text-shadow .25s ease;
+  }
+  /* WebGL 起不来时画布是空的，backdrop-filter 就没东西可糊，模块会退回成
+     一层很透的色块，字直接没法看。这时候只能靠加厚底色兜住可读性。 */
+  body.no-glass .pane { background: rgba(16, 18, 25, 0.86); }
 
   /* --- sidebar ------------------------------------------------------------ */
   .sidebar {
-    flex: none; width: 260px;
+    flex: none; width: var(--sideW);
     display: flex; flex-direction: column;
-    border-radius: 18px; overflow: hidden;
-    background: rgba(20, 22, 30, 0.32);
-    backdrop-filter: blur(24px) saturate(1.3);
-    box-shadow:
-      inset 0 1px 0 rgba(255,255,255,0.12),
-      inset 0 0 0 1px rgba(255,255,255,0.05),
-      0 20px 50px rgba(0,0,0,0.35);
+    background: rgba(12, 14, 20, 0.30);
   }
+  body.side-collapsed .sidebar { display: none; }
+
   .sb-head {
     flex: none; display: flex; align-items: center; justify-content: space-between;
     padding: 14px 14px 10px;
   }
-  .sb-title { font-size: 13px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: rgba(255,255,255,0.55); }
+  .sb-title { font-size: calc(13px * var(--fontScale)); font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: rgba(255,255,255,0.55); }
   .sb-add {
     cursor: pointer; border: 0; background: rgba(255,255,255,0.08);
-    color: rgba(255,255,255,0.85); font-size: 17px; line-height: 1;
+    color: rgba(255,255,255,0.85); font-size: calc(17px * var(--fontScale)); line-height: 1;
     width: 26px; height: 26px; border-radius: 8px;
     display: flex; align-items: center; justify-content: center;
     transition: background .15s, color .15s;
@@ -68,55 +144,112 @@
   .sb-search {
     width: 100%; box-sizing: border-box; padding: 7px 10px;
     border-radius: 9px; border: 1px solid rgba(255,255,255,0.08);
-    background: rgba(0,0,0,0.22); color: #eef1f6; font-size: 12.5px;
+    background: rgba(0,0,0,0.22); color: #eef1f6; font-size: calc(12.5px * var(--fontScale));
     outline: none;
   }
   .sb-search:focus { border-color: rgba(127,209,185,0.5); }
   .sb-search::placeholder { color: rgba(255,255,255,0.32); }
 
   .sb-list { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
-  .sb-empty { padding: 22px 12px; color: rgba(255,255,255,0.35); font-size: 12.5px; line-height: 1.7; text-align: center; }
+  .sb-empty { padding: 22px 12px; color: rgba(255,255,255,0.35); font-size: calc(12.5px * var(--fontScale)); line-height: 1.7; text-align: center; }
 
   .note-row {
     position: relative; padding: 9px 10px; margin-bottom: 3px;
     border-radius: 10px; cursor: pointer;
     border-left: 2px solid transparent;
+    display: flex; align-items: center; gap: 6px;
     transition: background-color .12s, border-color .12s;
   }
   .note-row:hover { background: rgba(255,255,255,0.06); }
   .note-row.on { background: rgba(127,209,185,0.12); border-left-color: #7fd1b9; }
+  /* 标题那一栏要能被压缩，否则长标题会把右边的按钮挤出行外。 */
+  .note-main { flex: 1; min-width: 0; }
   .note-title {
-    font-size: 13.5px; color: #e7eaf0; white-space: nowrap;
+    font-size: calc(13.5px * var(--fontScale)); color: #e7eaf0; white-space: nowrap;
     overflow: hidden; text-overflow: ellipsis;
   }
-  .note-time { margin-top: 2px; font-size: 11px; color: rgba(255,255,255,0.34); }
+  .note-time { margin-top: 2px; font-size: calc(11px * var(--fontScale)); color: rgba(255,255,255,0.34); }
+
+  /* --- 行内的 ✓ / ✕ ------------------------------------------------------- */
+  /* 平时藏起来，鼠标划到行上才浮现——一排常驻的按钮会把列表压得很吵。
+     样式照 ClaudeZy 的 .conv-x / .conv-pin：删除偏红、收纳偏青。 */
+  .note-btns { flex: none; display: flex; gap: 2px; opacity: 0; transition: opacity .15s; }
+  .note-row:hover .note-btns { opacity: 1; }
+  .note-x, .note-pin {
+    border: 0; background: transparent; color: rgba(255,255,255,0.6);
+    cursor: pointer; font-size: calc(13px * var(--fontScale));
+    padding: 2px 4px; border-radius: 5px; line-height: 1;
+    transition: color .15s, background-color .15s;
+  }
+  .note-x:hover { color: #ff8a80; background: rgba(255,138,128,0.14); }
+  .note-pin:hover { color: #7fd1b9; background: rgba(127,209,185,0.14); }
+  /* 已收纳的行：✓ 常亮青色不用 hover 就看得见——它此刻的含义是"点我放回去"，
+     藏起来的话用户根本不知道还能移出来。✕ 保持 hover 才出现。 */
+  .note-row.archived .note-btns { opacity: 1; }
+  .note-row.archived .note-x { opacity: 0; }
+  .note-row.archived:hover .note-x { opacity: 1; }
+  .note-row.archived .note-pin { color: #7fd1b9; }
+
+  /* 还剩几天。到期是静默删除的，所以倒计时必须一直摆在明面上。 */
+  .note-left { margin-left: 6px; font-size: calc(11px * var(--fontScale)); color: rgba(255,255,255,0.34); }
+  .note-left.soon { color: #ff9d8a; }
+
+  /* --- 收纳区 -------------------------------------------------------------- */
+  .arch-toggle {
+    display: flex; align-items: center; gap: 6px;
+    margin: 10px 2px 2px; padding: 6px 8px;
+    border-top: 1px solid rgba(255,255,255,0.08);
+    padding-top: 10px;
+    font-size: calc(12px * var(--fontScale)); font-weight: 600;
+    color: rgba(255,255,255,0.45); cursor: pointer; border-radius: 8px;
+    transition: color .15s, background-color .15s;
+  }
+  .arch-toggle:hover { color: rgba(255,255,255,0.75); background: rgba(255,255,255,0.03); }
+  .arch-caret { font-size: calc(10px * var(--fontScale)); transition: transform .15s; }
+  .arch-toggle.collapsed .arch-caret { transform: rotate(-90deg); }
   .note-title-input {
-    width: 100%; box-sizing: border-box; font: inherit; font-size: 13.5px;
+    width: 100%; box-sizing: border-box; font: inherit; font-size: calc(13.5px * var(--fontScale));
     color: #fff; background: rgba(0,0,0,0.3); border: 1px solid rgba(127,209,185,0.5);
     border-radius: 6px; padding: 2px 5px; outline: none;
   }
 
+  /* --- splitter ------------------------------------------------------------ */
+  /* 它同时是两个模块之间的留白。宽度就是原来的 gap，所以加进来不改变布局。
+     拖动调宽度，单击收起/展开。 */
+  .splitter {
+    flex: none; width: var(--gutter); align-self: stretch;
+    cursor: col-resize; position: relative;
+    -webkit-app-region: no-drag;
+  }
+  .splitter::after {
+    content: ''; position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    width: 2px; height: 34px; border-radius: 2px;
+    background: rgba(255,255,255,0.16);
+    opacity: 0; transition: opacity .15s;
+  }
+  .splitter:hover::after, .splitter.dragging::after { opacity: 1; }
+  /* 收起后侧栏没了，分隔条要贴着左边缘，否则它悬在半空看着像个 bug。 */
+  body.side-collapsed .splitter { cursor: e-resize; }
+  /* 拖动过程中禁掉整页的文本选择和 hover 效果，否则鼠标一快就会选中正文。 */
+  body.splitting { cursor: col-resize; }
+  body.splitting * { user-select: none !important; }
+
   /* --- editor pane ---------------------------------------------------------- */
   .editor-pane {
     flex: 1; min-width: 0; position: relative;
-    border-radius: 18px; overflow: hidden;
-    background: rgba(16, 18, 24, 0.26);
-    backdrop-filter: blur(20px) saturate(1.25);
-    box-shadow:
-      inset 0 1px 0 rgba(255,255,255,0.10),
-      inset 0 0 0 1px rgba(255,255,255,0.05),
-      0 20px 50px rgba(0,0,0,0.3);
+    background: rgba(10, 12, 18, 0.22);
     display: flex; flex-direction: column;
   }
   .editor-empty {
     flex: 1; display: flex; align-items: center; justify-content: center;
-    color: rgba(255,255,255,0.32); font-size: 13.5px;
+    color: rgba(255,255,255,0.32); font-size: calc(13.5px * var(--fontScale));
   }
   .editor-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .editor-meta { flex: none; padding: 16px 26px 0; font-size: 11.5px; color: rgba(255,255,255,0.32); }
+  .editor-meta { flex: none; padding: 16px 26px 0; font-size: calc(11.5px * var(--fontScale)); color: rgba(255,255,255,0.32); }
   .editor {
     flex: 1; overflow-y: auto; padding: 10px 26px 26px;
-    font-size: 14.5px; line-height: 1.75; color: #eef1f6;
+    font-size: calc(14.5px * var(--fontScale)); line-height: 1.75; color: #eef1f6;
     user-select: text; cursor: text; outline: none;
   }
   .editor:empty::before {
@@ -131,15 +264,18 @@
   .editor img.note-img.full { max-width: none; max-height: none; cursor: zoom-out; }
 
   /* --- hover bubble: full title ------------------------------------------- */
+  /* 这个气泡不是模块，走不了 uCards（它随时出现在任意位置，注册进 shader
+     反而要每帧改矩形）。它糊的是画布上已经画好的背景，所以 backdrop-filter
+     在这里是真的有效的。 */
   .hovertip {
     position: fixed; z-index: 40; pointer-events: none;
     padding: 10px 14px; border-radius: 12px; max-width: 320px;
-    background: rgba(20, 24, 34, 0.75); backdrop-filter: blur(20px) saturate(1.35);
+    background: rgba(20, 24, 34, 0.55); backdrop-filter: blur(20px) saturate(1.35);
     box-shadow:
       inset 0 1px 0 rgba(255,255,255,0.22),
       inset 0 0 0 1px rgba(255,255,255,0.08),
       0 12px 30px rgba(0,0,0,0.42);
-    color: #fff; font-size: 13px; line-height: 1.55;
+    color: #fff; font-size: calc(13px * var(--fontScale)); line-height: 1.55;
     text-shadow: 0 1px 3px rgba(0,0,0,0.55);
     opacity: 0; transform: translateY(-3px); visibility: hidden;
     transition: opacity .14s ease, transform .14s ease;
@@ -150,10 +286,10 @@
   /* --- right-click menu ----------------------------------------------------- */
   .ctx-menu {
     position: fixed; z-index: 50; min-width: 120px; padding: 5px;
-    background: rgba(24, 26, 32, 0.85); backdrop-filter: blur(18px) saturate(1.3);
+    background: rgba(24, 26, 32, 0.72); backdrop-filter: blur(18px) saturate(1.3);
     border: 1px solid rgba(255,255,255,0.12); border-radius: 10px;
     box-shadow: 0 12px 34px rgba(0,0,0,0.45);
-    font-size: 13px;
+    font-size: calc(13px * var(--fontScale));
   }
   .ctx-item {
     padding: 8px 10px; border-radius: 7px; cursor: pointer;
@@ -163,9 +299,25 @@
 </style>
 </head>
 <body>
-  <div class="titlebar"><span class="tb-title">文本管理器</span></div>
+  <canvas id="glass"></canvas>
+
+  <div class="titlebar"></div>
+
+  <div class="controls" id="controls">
+    <button class="ctl" id="btnMin" title="最小化">
+      <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+    </button>
+    <button class="ctl" id="btnMax" title="最大化">
+      <svg class="ico-max" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="3"/></svg>
+      <svg class="ico-restore" viewBox="0 0 24 24"><path d="M9 9V6.5A1.5 1.5 0 0 1 10.5 5h7A1.5 1.5 0 0 1 19 6.5v7A1.5 1.5 0 0 1 17.5 15H15"/><rect x="5" y="9" width="10" height="10" rx="2.5"/></svg>
+    </button>
+    <button class="ctl close" id="btnClose" title="关闭">
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+
   <div class="app">
-    <aside class="sidebar">
+    <aside class="sidebar pane" id="sidebar">
       <div class="sb-head">
         <span class="sb-title">文本列表</span>
         <button class="sb-add" id="btnNew" title="新建文本">+</button>
@@ -175,7 +327,8 @@
       </div>
       <div class="sb-list" id="noteList"></div>
     </aside>
-    <main class="editor-pane">
+    <div class="splitter" id="splitter" title="拖动调整宽度 · 单击收起/展开"></div>
+    <main class="editor-pane pane" id="editorPane">
       <div class="editor-empty" id="editorEmpty">还没有文本，点左上角「+」新建一个</div>
       <div class="editor-wrap" id="editorWrap" style="display:none">
         <div class="editor-meta" id="editorMeta"></div>
@@ -189,6 +342,8 @@
     <div class="ctx-item" id="ctxDelete">删除</div>
   </div>
 
+  <script src="glass.js"></script>
+  <script src="shell.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

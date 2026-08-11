@@ -1,10 +1,11 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, desktopCapturer } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const fsSync = require('fs');
 
 const SCHEMA_VERSION = 1;
 const USER_DATA_DIR = app.getPath('userData');
+const SETTINGS_PATH = path.join(USER_DATA_DIR, 'settings.json');
 const NOTES_PATH = path.join(USER_DATA_DIR, 'notes.json');
 const TMP_PATH = `${NOTES_PATH}.tmp`;
 const BACKUP_DIR = path.join(USER_DATA_DIR, 'backups');
@@ -110,22 +111,317 @@ async function saveNotes(data) {
   }
 }
 
+// ===========================================================================
+// 窗口设置持久化
+// ===========================================================================
+// notes.json 存的是用户数据，出错要能恢复，所以有备份和原子写；
+// settings.json 只是窗口尺寸这类界面偏好，丢了重开一次就重建，
+// 因此刻意用最朴素的同步读写，不掺进上面那套备份机制里。
+function loadSettings() {
+  try {
+    const s = JSON.parse(fsSync.readFileSync(SETTINGS_PATH, 'utf8'));
+    return s && typeof s === 'object' ? s : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSettings(patch) {
+  try {
+    fsSync.writeFileSync(SETTINGS_PATH, JSON.stringify({ ...loadSettings(), ...patch }, null, 2), 'utf8');
+  } catch (err) {
+    logError('saveSettings', err);
+  }
+}
+
+// 存下来的窗口矩形可能指向一块已经不存在的屏幕（笔记本拔掉外接屏是常态），
+// 直接拿去开窗会把窗口放到看不见的地方，用户以为程序没启动。
+// 所以要求它跟某块现存屏幕的工作区有足够的交集，否则退回默认尺寸让系统居中。
+function sanitizeBounds(b) {
+  if (!b || typeof b.x !== 'number' || typeof b.y !== 'number'
+      || typeof b.width !== 'number' || typeof b.height !== 'number') return null;
+  if (b.width < 200 || b.height < 150) return null;
+  const visible = screen.getAllDisplays().some((d) => {
+    const wa = d.workArea;
+    const ox = Math.min(b.x + b.width, wa.x + wa.width) - Math.max(b.x, wa.x);
+    const oy = Math.min(b.y + b.height, wa.y + wa.height) - Math.max(b.y, wa.y);
+    // 至少露出 120x60，够用户看见并拖回来。
+    return ox > 120 && oy > 60;
+  });
+  return visible ? b : null;
+}
+
+// ===========================================================================
+// 玻璃背景：截屏 → 渲染层
+// ===========================================================================
+// transparent:true 的窗口，其"背后"的桌面根本不在 Chromium 的合成树里，
+// 所以 CSS 的 backdrop-filter 没有任何东西可以模糊——它在这种窗口上是空转的。
+// 想要真磨砂，只能自己把桌面截下来送进页面，让页面去糊这张图。
+// 这是 ClaudeZy 的做法，也是本项目现在这套的由来。
+
+const WDA_NONE = 0x00000000;
+// Electron 自带的 setContentProtection() 用的是 WDA_MONITOR，它把窗口在所有
+// 截屏里画成纯黑——我们自己的截屏于是拿到一块黑洞，玻璃里就是黑的。
+// 需要的是 WDA_EXCLUDEFROMCAPTURE（Win10 2004+）：窗口被整个跳过，
+// 截到的是它背后真实的画面。Electron 没有暴露这个值，只能直接调 user32。
+const WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+
+let setWindowDisplayAffinity = null;
+let getForegroundWindow = null;
+let getWindowRect = null;
+let getSystemMetrics = null;
+try {
+  const koffi = require('koffi');
+  const user32 = koffi.load('user32.dll');
+  setWindowDisplayAffinity = user32.func(
+    'int __stdcall SetWindowDisplayAffinity(uint64_t hWnd, uint32_t dwAffinity)'
+  );
+  getForegroundWindow = user32.func('uint64_t __stdcall GetForegroundWindow()');
+  const RECT = koffi.struct('RECT', { left: 'long', top: 'long', right: 'long', bottom: 'long' });
+  getWindowRect = user32.func('int __stdcall GetWindowRect(uint64_t hWnd, _Out_ RECT* r)');
+  getSystemMetrics = user32.func('int __stdcall GetSystemMetrics(int nIndex)');
+} catch (err) {
+  // 拿不到 FFI 不是致命错误：玻璃会退化成"截图里带着自己"，
+  // 视觉上是套娃，但程序仍可用。记一条日志便于事后判断。
+  logError('koffi:load', err);
+}
+
+// 远程桌面会话。远程连过来时，玻璃这套东西的代价全落在带宽上：
+// 每次刷新都要把一整屏的画面重新编码传过去，而远端看到的还是一样的糊。
+// 所以远程时干脆不截屏，渲染层退化成素色面板。
+const SM_REMOTESESSION = 0x1000;
+let remoteMode = false;
+function detectRemote() {
+  if (!getSystemMetrics) return false;
+  try {
+    return getSystemMetrics(SM_REMOTESESSION) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+function setAffinity(win, value) {
+  if (!setWindowDisplayAffinity || !win || win.isDestroyed()) return false;
+  try {
+    const hbuf = win.getNativeWindowHandle();
+    const hwnd = hbuf.length >= 8 ? hbuf.readBigUInt64LE(0) : BigInt(hbuf.readUInt32LE(0));
+    return !!setWindowDisplayAffinity(hwnd, value);
+  } catch (err) {
+    logError('setAffinity', err);
+    return false;
+  }
+}
+
+// DWM 需要一两帧才会真正按新的 affinity 出图，太早截会把自己拍进去。
+const AFFINITY_SETTLE_MS = 30;
+// 两次截屏的最小间隔。焦点来回切换时不能每次都去开一次"排除窗口"。
+const SNAPSHOT_THROTTLE_MS = 3000;
+// 获得焦点后先停留这么久再截。用户连续按截图热键时，我们的排除窗口最可能
+// 撞上的就是焦点刚回来的那一刻；等一下能把它挪出那个时刻，而且期间只要
+// 再失焦一次，计时器就被取消，通常根本不会触发。
+const FOCUS_DWELL_MS = 1200;
+// "用户离开后再没回来"的兜底：背后的画面变了但没有任何可观察的事件
+// （比如别的程序自己关了个窗口），否则玻璃会一直折射一张过期的桌面。
+const BLUR_BACKSTOP_MS = 3000;
+
+let win = null;
+// 最近一次成功截屏的元信息。texW/texH 必须是 thumbnail 实际返回的尺寸，
+// 不能用 size*scaleFactor 算——desktopCapturer 的 thumbnailSize 是一个
+// **上限**而不是精确值（请求 4096x4096，1920x1080 的屏会返回 4096x2304），
+// 差一点点比例，shader 采样就整体歪掉。
+let lastSnap = { displayId: null, texW: 0, texH: 0 };
+let snapshotInFlight = null;
+let snapLastAt = 0;
+let snapThrottleTimer = null;
+
+function currentDisplay() {
+  if (!win || win.isDestroyed()) return screen.getPrimaryDisplay();
+  const b = win.getBounds();
+  return screen.getDisplayNearestPoint({ x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) });
+}
+
+async function doCapture() {
+  const excludable = !!setWindowDisplayAffinity && win && !win.isDestroyed() && win.isVisible();
+  let excluded = false;
+  try {
+    if (excludable) {
+      // 截图里绝不能有我们自己：shader 是按屏幕绝对坐标去采样这张图的，
+      // 采到的正好是我们占的那块矩形。一旦把自己拍进去，玻璃就在折射
+      // 自己的上一帧，每刷新一次就多套一层。
+      excluded = setAffinity(win, WDA_EXCLUDEFROMCAPTURE);
+      if (excluded) await new Promise((r) => setTimeout(r, AFFINITY_SETTLE_MS));
+    }
+
+    const d = currentDisplay();
+    // 按**窗口所在这块屏**的物理分辨率去截，而不是主屏。两块屏分辨率或
+    // 缩放不同的时候（本机就是 1920x1080@1x + 2880x1800@2x），按主屏
+    // 尺寸请求会让另一块屏的画面被拉伸，玻璃里的桌面就是变形的。
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: {
+        width: Math.round(d.size.width * d.scaleFactor),
+        height: Math.round(d.size.height * d.scaleFactor),
+      },
+    });
+    const source = sources.find((s) => String(s.display_id) === String(d.id)) || sources[0];
+
+    // 先恢复可见性，再做编码。编码是纯 CPU 活，图已经拿到手了，
+    // 没必要让"用户自己截屏看不到我们"这个窗口期白白拉长。
+    if (excluded) { setAffinity(win, WDA_NONE); excluded = false; }
+
+    if (!source || !source.thumbnail) return null;
+    const img = source.thumbnail;
+    const size = img.getSize();
+    // JPEG 而不是 PNG：整屏 PNG 动辄几 MB，这串东西每次刷新都要过一次 IPC
+    // 再在渲染层解码。图最终是要透过玻璃折射的，q90 与无损肉眼无从分辨，
+    // 但编码时间和体积都小一个数量级。
+    const dataURL = 'data:image/jpeg;base64,' + img.toJPEG(90).toString('base64');
+    return { dataURL, texW: size.width, texH: size.height, displayId: d.id };
+  } catch (err) {
+    logError('doCapture', err);
+    return null;
+  } finally {
+    // 任何路径都不能让窗口停在"被排除"的状态，否则用户自己的截图工具
+    // 从此永远拍不到这个程序。
+    if (excluded) setAffinity(win, WDA_NONE);
+  }
+}
+
+// 所有刷新触发点都走这里，节流因此是全局的：两个触发同时认为背景过期了，
+// 也只该付出一次排除窗口的代价。
+function requestSnapshot(reason) {
+  if (!win || win.isDestroyed()) return;
+  if (remoteMode) return;
+  if (snapshotInFlight) return;
+
+  const since = Date.now() - snapLastAt;
+  if (since < SNAPSHOT_THROTTLE_MS) {
+    // 不是丢弃而是推迟：真正变化的画面不能因为来得太密就永远看不到。
+    if (!snapThrottleTimer) {
+      snapThrottleTimer = setTimeout(() => {
+        snapThrottleTimer = null;
+        requestSnapshot(reason + '(deferred)');
+      }, SNAPSHOT_THROTTLE_MS - since);
+    }
+    return;
+  }
+
+  snapshotInFlight = doCapture().then((snap) => {
+    snapLastAt = Date.now();
+    if (snap && win && !win.isDestroyed()) {
+      lastSnap = { displayId: snap.displayId, texW: snap.texW, texH: snap.texH };
+      win.webContents.send('glass:snapshot', snap);
+      win.webContents.send('glass:geometry', geometry());
+    }
+  }).finally(() => { snapshotInFlight = null; });
+}
+
+// 渲染层的 shader 需要知道：自己这块画布，对应截图里的哪个矩形。
+// 全部换算成**当前这块屏的物理像素**，并且以该屏原点为参照——
+// 多屏时 getBounds() 给的是跨屏的全局 DIP 坐标，直接乘 scaleFactor 会
+// 把另一块屏的偏移也算进去。
+function geometry() {
+  if (!win || win.isDestroyed()) return null;
+  const b = win.getContentBounds();
+  const d = currentDisplay();
+  const sf = d.scaleFactor;
+  return {
+    // 窗口客户区左上角相对该屏原点的物理像素偏移
+    winPos: [Math.round((b.x - d.bounds.x) * sf), Math.round((b.y - d.bounds.y) * sf)],
+    winSize: [Math.round(b.width * sf), Math.round(b.height * sf)],
+    scaleFactor: sf,
+    displayId: d.id,
+    // 当前手上这张截图属于哪块屏、多大。窗口刚跨屏到还没截新图的那一小段
+    // 时间里，displayId 与 snapDisplayId 不相等，渲染层据此知道背景暂不可信。
+    snapDisplayId: lastSnap.displayId,
+    texSize: [lastSnap.texW, lastSnap.texH],
+    maximized: win.isMaximized(),
+    remote: remoteMode,
+  };
+}
+
+// 只靠焦点变化来刷新是不够的：焦点一直在我们身上、而背后那个窗口自己变了
+// （视频在放、消息在滚），玻璃就会一直折射一张过期的画面。所以另外盯一下
+// 前台窗口是谁——它换人且跟我们有重叠，就认为背后的画面已经不一样了。
+let fgTimer = null;
+let fgLast = null;
+function watchForeground() {
+  if (!getForegroundWindow || !getWindowRect) return;
+  fgTimer = setInterval(() => {
+    if (!win || win.isDestroyed() || remoteMode || !win.isVisible() || win.isMinimized()) return;
+    let fg;
+    try {
+      fg = getForegroundWindow();
+    } catch {
+      return;
+    }
+    if (fg === fgLast) return;
+    fgLast = fg;
+    try {
+      const selfBuf = win.getNativeWindowHandle();
+      const self = selfBuf.length >= 8 ? selfBuf.readBigUInt64LE(0) : BigInt(selfBuf.readUInt32LE(0));
+      // 自己成为前台不算：我们盖住的那块画面不会因为我们自己被点一下而改变。
+      if (String(fg) === String(self)) return;
+      const a = {};
+      const b = {};
+      if (!getWindowRect(fg, a) || !getWindowRect(self, b)) return;
+      // 不重叠的窗口变化跟我们无关，没必要为它开一次排除窗口。
+      const overlap = a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      if (overlap) requestSnapshot('foreground-change');
+    } catch (err) {
+      logError('watchForeground', err);
+    }
+  }, 500);
+}
+
+// 远程会话可能是中途接上的（本地开着，人在外面用远程连进来），
+// 所以不能只在启动时判断一次。这个调用很便宜，半分钟一次没有负担。
+function watchRemote() {
+  const apply = () => {
+    const now = detectRemote();
+    if (now === remoteMode) return;
+    remoteMode = now;
+    pushGeometry();
+    // 从远程切回本地时，背景多半已经过期很久了，立刻补一张。
+    if (!remoteMode) { snapLastAt = 0; requestSnapshot('remote-off'); }
+  };
+  remoteMode = detectRemote();
+  setInterval(apply, 30000);
+}
+
+function pushGeometry() {
+  if (!win || win.isDestroyed()) return;
+  const g = geometry();
+  if (g) win.webContents.send('glass:geometry', g);
+}
+
+// ===========================================================================
+// 窗口
+// ===========================================================================
 function createWindow() {
-  const win = new BrowserWindow({
-    width: 1100,
-    height: 720,
+  const saved = sanitizeBounds(loadSettings().winBounds);
+
+  win = new BrowserWindow({
+    width: saved ? saved.width : 1100,
+    height: saved ? saved.height : 720,
+    x: saved ? saved.x : undefined,
+    y: saved ? saved.y : undefined,
     minWidth: 640,
     minHeight: 420,
+    // 任务栏和 Alt+Tab 里显示的就是它。用 .ico 而不是 .png：那两个位置只有
+    // 24~32px，而 appicon.png 是 256px 的 "Jot" 字样，缩过去会糊。
+    // .ico 里每个尺寸都是按自己的像素网格单独排的。
+    icon: path.join(__dirname, 'appicon.ico'),
     // 真透明：桌面原样透出，不经过 DWM 的材质层，所以没有 acrylic 那层灰调。
-    // 代价是拿不到系统绘制的模糊——想要毛玻璃只能自己截屏再模糊（ClaudeZy 的做法），
-    // 这里不做，保持"清玻璃"。
+    // 磨砂由上面那套截屏 + 渲染层的 shader 提供。
     transparent: true,
     backgroundColor: '#00000000',
-    // 刻意不用 frame:false：那会让 Windows 一并收回缩放手柄和贴边分屏，
-    // 就得自己按像素重写窗口管理，而手写的像素逻辑正是跟不上系统显示缩放的根源。
+    // 刻意不用 frame:false：那会让 Windows 一并收回缩放手柄、贴边分屏和
+    // 最大化，就得自己按像素重写窗口管理，而手写的像素逻辑正是跟不上系统
+    // 显示缩放的根源（本机两块屏一块 1x 一块 2x，这个坑一定会踩到）。
     // titleBarStyle:'hidden' 只摘掉标题栏，窗口边框和 DPI 缩放仍归系统管。
+    // 实测在这个模式下，原生最大化、拖拽还原、贴边分屏全都照常工作。
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#00000000', symbolColor: '#e8ecf4', height: 38 },
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -133,13 +429,97 @@ function createWindow() {
     },
   });
   win.loadFile('index.html');
+
+  // --- 窗口矩形记忆 -------------------------------------------------------
+  let boundsSaveTimer = null;
+  const rememberBounds = () => {
+    clearTimeout(boundsSaveTimer);
+    boundsSaveTimer = setTimeout(() => {
+      // 最大化/最小化状态下的矩形不是用户想记住的那个尺寸，
+      // 记下来会导致"还原"之后窗口仍然是满屏大小。
+      if (win && !win.isDestroyed() && !win.isMaximized() && !win.isMinimized()) {
+        saveSettings({ winBounds: win.getBounds() });
+      }
+    }, 400);
+  };
+
+  win.on('resize', () => { rememberBounds(); pushGeometry(); });
+  win.on('move', () => { rememberBounds(); pushGeometry(); });
+  win.on('maximize', () => pushGeometry());
+  win.on('unmaximize', () => pushGeometry());
+  win.on('close', () => {
+    clearTimeout(boundsSaveTimer);
+    if (!win.isMaximized() && !win.isMinimized()) saveSettings({ winBounds: win.getBounds() });
+  });
+
+  // --- 玻璃刷新时机 -------------------------------------------------------
+  let dwellTimer = null;
+  let blurBackstop = null;
+  win.on('focus', () => {
+    clearTimeout(blurBackstop);
+    clearTimeout(dwellTimer);
+    dwellTimer = setTimeout(() => { dwellTimer = null; requestSnapshot('focus'); }, FOCUS_DWELL_MS);
+  });
+  win.on('blur', () => {
+    // 失焦即取消停留计时：连续切换窗口时一次都不该截。
+    clearTimeout(dwellTimer);
+    clearTimeout(blurBackstop);
+    blurBackstop = setTimeout(() => requestSnapshot('blur-backstop'), BLUR_BACKSTOP_MS);
+  });
+
+  // 跨屏是必须立刻重截的：新屏的分辨率和缩放都不一样，
+  // 继续用旧纹理会整体采歪。
+  let lastDisplayId = null;
+  win.on('move', () => {
+    const id = currentDisplay().id;
+    if (id !== lastDisplayId) { lastDisplayId = id; requestSnapshot('display-hop'); }
+  });
+
+  win.webContents.on('did-finish-load', () => {
+    lastDisplayId = currentDisplay().id;
+    // 首帧要尽快有背景，不走 FOCUS_DWELL 的等待。
+    setTimeout(() => requestSnapshot('first-load'), 300);
+  });
+
+  win.on('closed', () => { win = null; });
+}
+
+// 显示器插拔、分辨率或缩放变化，旧截图的尺寸就全错了。
+function watchDisplays() {
+  const onChange = () => { pushGeometry(); requestSnapshot('display-change'); };
+  screen.on('display-metrics-changed', onChange);
+  screen.on('display-added', onChange);
+  screen.on('display-removed', onChange);
 }
 
 ipcMain.handle('notes:load', () => loadNotes());
 ipcMain.handle('notes:save', (_e, data) => saveNotes(data));
+ipcMain.handle('glass:geometry', () => geometry());
+ipcMain.handle('glass:refresh', () => { snapLastAt = 0; requestSnapshot('manual'); });
+
+// 自绘窗口按钮。这里全部转交给原生实现，不自己算矩形——
+// 手写最大化正是跟不上系统缩放的来源，而实测原生 maximize 在
+// titleBarStyle:'hidden' 下贴合工作区完全正常，没有自己动手的理由。
+// 窗口的移动交给 CSS 的 `-webkit-app-region: drag`（见 index.html 的 .titlebar），
+// 也就是 Chromium 在 WM_NCHITTEST 上返回 HTCAPTION，之后一切归 Windows 管：
+// 移动、拖到边缘吸附半屏、拖到顶端最大化，以及最大化状态下拖拽还原。
+//
+// 曾经在这里手写过一套 ReleaseCapture + WM_NCLBUTTONDOWN 的接管方案，
+// 起因是自动化测试显示"最大化时拖拽不还原"。后来发现那个测试是假失败——
+// 用 mouse_event 合成的鼠标事件根本驱动不了 Chromium 的窗口拖动，
+// 连确定可用的普通拖动都测不出来。既然前提不成立，那套代码也就没有理由存在。
+ipcMain.on('win:minimize', () => win && !win.isDestroyed() && win.minimize());
+ipcMain.on('win:toggleMaximize', () => {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMaximized()) win.unmaximize(); else win.maximize();
+});
+ipcMain.on('win:close', () => win && !win.isDestroyed() && win.close());
 
 app.whenReady().then(() => {
+  watchRemote();
   createWindow();
+  watchDisplays();
+  watchForeground();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

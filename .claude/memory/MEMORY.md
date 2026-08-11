@@ -1,4 +1,6 @@
 - [Gitee push shorthand](gitee-push-shorthand.md) — "git一下/推送"=commit+push到Gitee，凭据已存无需再输入，仓库 main 分支
 - [VBS 启动脚本隐藏窗口坑](vbs-launcher-hidden-window-bug.md) — windowStyle 必须传1不能传0，否则Electron主窗口永不显示
-- [透明窗口不能破坏DPI缩放](transparent-window-must-keep-dpi-scaling.md) — 用 titleBarStyle:'hidden' 而非 frame:false，禁止手写像素级窗管
-- [ClaudeZy 玻璃效果实现](claudezy-glass-implementation.md) — 源码在 E:\projects\claudezy，磨砂靠截屏模糊而非系统 acrylic
+- [透明窗口不能破坏DPI缩放](transparent-window-must-keep-dpi-scaling.md) — ★用 titleBarStyle:'hidden' 而非 frame:false，禁止手写像素窗管；本机 1x+2x 混合DPI，按主屏算缩放必歪
+- [ClaudeZy 玻璃效果实现](claudezy-glass-implementation.md) — ★源码在 E:\projects\claudezy（只读）；整窗=shader折射且blur为0，模块=CSS磨砂+autoDarken，禁止拿shader卡片做模块
+- [透明窗口下 backdrop-filter 空转](backdrop-filter-noop-on-transparent-window.md) — ★桌面不在合成树里，磨砂必须先自己截屏画进页面；排除自身只能用 WDA_EXCLUDEFROMCAPTURE
+- [合成鼠标测不了窗口拖动](synthetic-mouse-cannot-test-window-drag.md) — ★mouse_event/CDP 驱动不了 Chromium 拖窗，得到的 FAIL 是假的，别据此改代码；先跑对照组

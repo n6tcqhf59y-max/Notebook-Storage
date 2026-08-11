@@ -4,3 +4,18 @@ contextBridge.exposeInMainWorld('notesAPI', {
   load: () => ipcRenderer.invoke('notes:load'),
   save: (data) => ipcRenderer.invoke('notes:save', data),
 });
+
+contextBridge.exposeInMainWorld('glassAPI', {
+  // 主进程截好一张桌面就推过来，附带这张图属于哪块屏、实际多大。
+  onSnapshot: (fn) => ipcRenderer.on('glass:snapshot', (_e, snap) => fn(snap)),
+  // 窗口移动/缩放/跨屏时推送，shader 靠它知道自己该采样截图的哪一块。
+  onGeometry: (fn) => ipcRenderer.on('glass:geometry', (_e, g) => fn(g)),
+  geometry: () => ipcRenderer.invoke('glass:geometry'),
+  refresh: () => ipcRenderer.invoke('glass:refresh'),
+});
+
+contextBridge.exposeInMainWorld('winAPI', {
+  minimize: () => ipcRenderer.send('win:minimize'),
+  toggleMaximize: () => ipcRenderer.send('win:toggleMaximize'),
+  close: () => ipcRenderer.send('win:close'),
+});

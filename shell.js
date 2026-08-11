@@ -1,0 +1,153 @@
+// ===========================================================================
+// 外壳：窗口按钮、分隔条、侧栏收起、字体缩放
+// ===========================================================================
+// 跟笔记内容无关的界面骨架都放这里，renderer.js 只管数据和列表/编辑器。
+(() => {
+  const root = document.documentElement;
+  const sidebar = document.getElementById('sidebar');
+  const editorPane = document.getElementById('editorPane');
+  const splitter = document.getElementById('splitter');
+
+  // 布局偏好只影响这台机器上的观感，没必要走主进程的 settings.json，
+  // localStorage 在 Electron 里同样是持久化的。
+  const LS = {
+    get(key, fallback) {
+      const v = localStorage.getItem(key);
+      if (v === null) return fallback;
+      const n = parseFloat(v);
+      return Number.isFinite(n) ? n : fallback;
+    },
+    set(key, v) { try { localStorage.setItem(key, String(v)); } catch {} },
+  };
+
+  const SIDE_MIN = 180;
+  const SIDE_MAX = 520;
+  const SIDE_DEFAULT = 260;
+  const FONT_MIN = 0.8;
+  const FONT_MAX = 1.6;
+
+  // 玻璃是照着 DOM 的实际矩形画的，所以任何改变模块尺寸的操作都要叫一声。
+  const invalidateGlass = () => window.glass && window.glass.invalidate();
+
+  // --- 模块注册到 autoDarken ------------------------------------------------
+  // 数值照抄 ClaudeZy 的 MODULES 表：alpha 基准值 + 满亮度时额外加的量。
+  // 注册的是 CSS 磨砂面板，不是 shader 的折射卡片——后者会给模块镶一圈
+  // 鼓起来的气泡边，不是这个东西该有的样子。
+  if (window.glass) {
+    window.glass.registerPane(sidebar,    { r: 12, g: 14, b: 20, a: 0.30, boost: 0.42 });
+    window.glass.registerPane(editorPane, { r: 10, g: 12, b: 18, a: 0.22, boost: 0.44 });
+    // 悬浮气泡和右键菜单本来就比模块厚，基准 alpha 高、加的量就少。
+    window.glass.registerPane(document.getElementById('hovertip'), { r: 20, g: 24, b: 34, a: 0.55, boost: 0.30 });
+    window.glass.registerPane(document.getElementById('ctxMenu'),  { r: 24, g: 26, b: 32, a: 0.72, boost: 0.20 });
+  }
+
+  // 模块尺寸变了（拖分隔条、窗口缩放、字体缩放引起的重排）就重画玻璃。
+  // 用 ResizeObserver 而不是在每个操作里手动调用，是因为动画和内容撑开
+  // 这类变化没有对应的事件可挂。
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(invalidateGlass);
+    ro.observe(sidebar);
+    ro.observe(editorPane);
+  }
+
+  // 标题栏的拖动、双击最大化、拖到边缘吸附，全部由 CSS 的
+  // `-webkit-app-region: drag` 交给系统处理，这里一行都不用写。
+  // 特别注意**不要**再挂一个 dblclick → toggleMaximize：系统已经处理了
+  // 双击，再来一次等于连切两下，效果是什么都没发生。
+
+  // --- 窗口按钮 -----------------------------------------------------------
+  document.getElementById('btnMin').addEventListener('click', () => window.winAPI.minimize());
+  document.getElementById('btnMax').addEventListener('click', () => window.winAPI.toggleMaximize());
+  document.getElementById('btnClose').addEventListener('click', () => window.winAPI.close());
+
+  // 最大化状态由主进程推的 geometry 带过来。不在这里自己判断窗口大小——
+  // 贴边分屏后的窗口也很大，但它不是最大化，图标不该变成"还原"。
+  window.glassAPI.onGeometry((g) => {
+    document.body.classList.toggle('win-max', !!(g && g.maximized));
+  });
+  window.glassAPI.geometry().then((g) => {
+    document.body.classList.toggle('win-max', !!(g && g.maximized));
+  });
+
+  // --- 侧栏宽度 / 收起 -----------------------------------------------------
+  let sideW = Math.min(SIDE_MAX, Math.max(SIDE_MIN, LS.get('sideW', SIDE_DEFAULT)));
+  let collapsed = LS.get('sideCollapsed', 0) === 1;
+
+  function applySide() {
+    root.style.setProperty('--sideW', `${sideW}px`);
+    document.body.classList.toggle('side-collapsed', collapsed);
+    invalidateGlass();
+  }
+  applySide();
+
+  let drag = null;
+  splitter.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    drag = { x: e.clientX, startW: collapsed ? 0 : sideW, moved: false };
+    splitter.classList.add('dragging');
+    document.body.classList.add('splitting');
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    // 3px 的死区：把"手抖了一下的单击"和"真的在拖"分开，
+    // 否则单击收起这个手势几乎按不出来。
+    if (!drag.moved && Math.abs(dx) < 3) return;
+    drag.moved = true;
+    const w = drag.startW + dx;
+    if (w < SIDE_MIN * 0.6) {
+      // 拖到明显小于最小宽度就当作要收起，松手时定格。
+      collapsed = true;
+    } else {
+      collapsed = false;
+      sideW = Math.min(SIDE_MAX, Math.max(SIDE_MIN, w));
+    }
+    applySide();
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!drag) return;
+    if (!drag.moved) {
+      collapsed = !collapsed;
+      applySide();
+    }
+    splitter.classList.remove('dragging');
+    document.body.classList.remove('splitting');
+    LS.set('sideW', sideW);
+    LS.set('sideCollapsed', collapsed ? 1 : 0);
+    drag = null;
+  });
+
+  // --- 字体缩放 -----------------------------------------------------------
+  let fontScale = Math.min(FONT_MAX, Math.max(FONT_MIN, LS.get('fontScale', 1)));
+  function applyFont() {
+    root.style.setProperty('--fontScale', String(fontScale));
+    invalidateGlass();
+  }
+  applyFont();
+
+  window.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey) return;
+    // 不拦下来的话 Chromium 会同时执行它自带的页面缩放，两套缩放叠在一起，
+    // 而且它那套会把窗口的物理像素比也改掉，玻璃的采样就跟着歪。
+    e.preventDefault();
+    const step = e.deltaY < 0 ? 0.05 : -0.05;
+    const next = Math.min(FONT_MAX, Math.max(FONT_MIN, Math.round((fontScale + step) * 100) / 100));
+    if (next === fontScale) return;
+    fontScale = next;
+    applyFont();
+    LS.set('fontScale', fontScale);
+  }, { passive: false });
+
+  // Ctrl+0 恢复默认字号——滚轮调过头以后，用户需要一个确定的回归点。
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && (e.key === '0')) {
+      e.preventDefault();
+      fontScale = 1;
+      applyFont();
+      LS.set('fontScale', 1);
+    }
+  });
+})();

@@ -21,15 +21,25 @@
       "main.js",
       "preload.js",
       "renderer.js",
+      "glass.js",
+      "shell.js",
       "index.html",
-      "package.json"
+      "package.json",
+      "appicon.ico",
+      "appicon.png",
+      "tray-*.png"
     ],
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "_comment_icon": "手工排版的多尺寸 ICO，每个尺寸按自己的像素网格单独排。不要换成 appicon.png——electron-builder 会缩放它，小尺寸的字就糊了。",
+      "icon": "appicon.ico"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
     }
+  },
+  "dependencies": {
+    "koffi": "^3.1.4"
   }
 }
