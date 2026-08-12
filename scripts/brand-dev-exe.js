@@ -1,0 +1,62 @@
+#!/usr/bin/env node
+/*
+ * 开发运行时的品牌化：让 `electron .` 在任务栏和任务管理器里显示成 "Jot"。
+ *
+ * 为什么必须做这一步：开发模式下应用跑的是 node_modules/electron/dist/electron.exe，
+ * 而 **Windows 任务栏的图标取自 exe 的 PE 图标资源，不是 BrowserWindow 的
+ * `icon:`**。只设 `icon:` 的话，任务栏上显示的仍然是 Electron 的原子图标
+ * （已实测）。打包版本不受影响——electron-builder 会自己改名并 rcedit。
+ *
+ * 三件事：复制 electron.exe -> Jot.exe、rcedit 图标与版本字符串、
+ * 把 path.txt 指向副本。由 postinstall 调用，幂等，--force 可强制重做。
+ */
+const fs = require('fs')
+const path = require('path')
+const { execFileSync } = require('child_process')
+
+const ROOT = path.join(__dirname, '..')
+const DIST = path.join(ROOT, 'node_modules', 'electron', 'dist')
+const SRC_EXE = path.join(DIST, 'electron.exe')
+const OUT_EXE = path.join(DIST, 'Jot.exe')
+const PATH_TXT = path.join(ROOT, 'node_modules', 'electron', 'path.txt')
+// 多尺寸 ICO，16~256 每个尺寸都是 appicon.png（1024px "Jot" 字标）预先缩放好的。
+const ICO = path.join(ROOT, 'appicon.ico')
+const RCEDIT = path.join(ROOT, 'node_modules', 'electron-winstaller', 'vendor', 'rcedit.exe')
+
+const log = (...a) => console.log('[brand]', ...a)
+
+if (process.platform !== 'win32') { log('not Windows, nothing to do'); process.exit(0) }
+if (!fs.existsSync(SRC_EXE)) { log('no electron.exe yet, skipping'); process.exit(0) }
+if (!fs.existsSync(RCEDIT)) { log('rcedit.exe missing, skipping'); process.exit(0) }
+if (!fs.existsSync(ICO)) { log('appicon.ico missing, skipping'); process.exit(0) }
+
+try {
+  const fresh = fs.existsSync(OUT_EXE) &&
+    fs.statSync(OUT_EXE).mtimeMs >= fs.statSync(SRC_EXE).mtimeMs &&
+    fs.statSync(OUT_EXE).mtimeMs >= fs.statSync(ICO).mtimeMs
+  if (fresh && !process.argv.includes('--force')) {
+    log('Jot.exe already branded, skipping (pass --force to redo)')
+  } else {
+    fs.copyFileSync(SRC_EXE, OUT_EXE)
+    const version = require(path.join(ROOT, 'package.json')).version
+    execFileSync(RCEDIT, [
+      OUT_EXE,
+      '--set-icon', ICO,
+      '--set-version-string', 'CompanyName', 'Jot',
+      '--set-version-string', 'ProductName', 'Jot',
+      '--set-version-string', 'FileDescription', 'Jot',   // <- 任务管理器那一行的标签
+      '--set-version-string', 'InternalName', 'Jot',
+      '--set-version-string', 'OriginalFilename', 'Jot.exe',
+      '--set-version-string', 'LegalCopyright', 'Jot',
+      '--set-file-version', version,
+      '--set-product-version', version,
+    ], { stdio: 'inherit' })
+    log('Jot.exe branded')
+  }
+  if (fs.readFileSync(PATH_TXT, 'utf8').trim() !== 'Jot.exe') {
+    fs.writeFileSync(PATH_TXT, 'Jot.exe')
+    log('path.txt -> Jot.exe')
+  }
+} catch (e) {
+  log('branding failed (dev exe stays "Electron"):', e.message)
+}

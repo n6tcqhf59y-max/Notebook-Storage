@@ -3,9 +3,11 @@
   "version": "1.0.0",
   "description": "毛玻璃风格文本管理器",
   "main": "main.js",
+  "_comment_postinstall": "brand-dev-exe.js 把 electron.exe 复制成 Jot.exe、写进图标和 FileDescription=Jot，再把 electron 的 path.txt 指向副本。没有这一步，开发运行时任务栏显示的是 Electron 的原子图标——那个位置读的是 exe 的 PE 图标资源，不是 BrowserWindow 的 icon。",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win"
+    "dist": "electron-builder --win",
+    "postinstall": "node scripts/brand-dev-exe.js"
   },
   "devDependencies": {
     "electron": "^34.0.0",
@@ -31,7 +33,7 @@
     ],
     "win": {
       "target": "nsis",
-      "_comment_icon": "手工排版的多尺寸 ICO，每个尺寸按自己的像素网格单独排。不要换成 appicon.png——electron-builder 会缩放它，小尺寸的字就糊了。",
+      "_comment_icon": "指 .ico 不指 appicon.png：appicon.ico 已经把 1024px 的 Jot 字标预先缩到每个标准尺寸，直接指 .png 的话 electron-builder 会自己重采样，小尺寸又会糊。",
       "icon": "appicon.ico"
     },
     "nsis": {
