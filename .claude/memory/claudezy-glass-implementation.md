@@ -1,6 +1,6 @@
 ---
 name: claudezy-glass-implementation
-description: ★ClaudeZy 源码在 E:\projects\claudezy（只读）；玻璃=截屏+WebGL折射，模块=CSS磨砂+autoDarken，两者不是一回事
+description: ★ClaudeZy 源码在 C:\projects\claudezy（可写，非只读）；玻璃=截屏+WebGL折射，模块=CSS磨砂+autoDarken，两者不是一回事
 metadata: 
   node_type: memory
   type: reference
@@ -8,7 +8,7 @@ metadata:
   modified: 2026-08-11T04:24:43.462Z
 ---
 
-用户常拿 ClaudeZy（跑着 Claude Code 的那个桌面外壳）的玻璃效果当参照。源码可直接读：`E:\projects\claudezy`（`main.js` / `index.html` / `preload.js`，非 asar 打包）。**只读参考，绝不修改这个目录，也绝不结束它的进程。**
+用户常拿 ClaudeZy（跑着 Claude Code 的那个桌面外壳）的玻璃效果当参照。源码可直接读：`C:\projects\claudezy`（`main.js` / `index.html` / `preload.js`，非 asar 打包；2026-08-11 确认这是真实可写的开发仓库，E:\projects\claudezy 路径不存在，是旧记录写错了）。**跨项目改动前跟用户确认，别在本项目会话里顺手改到别的仓库；绝不结束它的进程（那是用户正在用的窗口）。**
 
 它的磨砂**不是** Windows 的 `backdrop-filter`/`acrylic`，而是自己截屏桌面再画进页面——原因见 [[backdrop-filter-noop-on-transparent-window]]。
 
