@@ -118,13 +118,22 @@
      一层很透的色块，字直接没法看。这时候只能靠加厚底色兜住可读性。 */
   body.no-glass .pane { background: rgba(16, 18, 25, 0.86); }
 
+  /* 拖动或折叠拽动条时两个模块的内容都要跟着重排，露出来会看着字在跳。
+     照 ClaudeZy 的做法：一开始就瞬间隐去，等宽度落定了再慢慢淡回来。 */
+  .pane > * { transition: opacity .45s ease; }
+  body.splitting .pane > * { opacity: 0; transition: opacity .08s ease-out; }
+
   /* --- sidebar ------------------------------------------------------------ */
   .sidebar {
     flex: none; width: var(--sideW);
     display: flex; flex-direction: column;
+    overflow: hidden;
     background: rgba(12, 14, 20, 0.30);
+    /* 单击拽动条折叠/展开靠这条过渡；真拖动时会被 body.dragging 摘掉，
+       否则宽度追着缓动曲线走会比鼠标慢一拍，参照 ClaudeZy 的做法。 */
+    transition: width .3s cubic-bezier(.22,.8,.24,1);
   }
-  body.side-collapsed .sidebar { display: none; }
+  body.dragging .sidebar { transition: none; }
 
   .sb-head {
     flex: none; display: flex; align-items: center; justify-content: space-between;
@@ -195,22 +204,60 @@
   .note-left.soon { color: #ff9d8a; }
 
   /* --- 收纳区 -------------------------------------------------------------- */
+  /* 折叠态是一行居中的"••• 还有 N 个"，展开态变成"▴ 收起"——照抄
+     ClaudeZy dock 软件里 conv-more 那一套：整块摆在列表最顶头（常驻区
+     之前），而不是缀在常驻区末尾的一个常年摆着的分组标题。分割线也跟
+     着从"上边"挪到"下边"，隔开的是它下面的常驻区。 */
   .arch-toggle {
-    display: flex; align-items: center; gap: 6px;
-    margin: 10px 2px 2px; padding: 6px 8px;
-    border-top: 1px solid rgba(255,255,255,0.08);
-    padding-top: 10px;
-    font-size: calc(12px * var(--fontScale)); font-weight: 600;
-    color: rgba(255,255,255,0.45); cursor: pointer; border-radius: 8px;
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    margin: 2px 2px 8px; padding: 8px;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    font-size: calc(11px * var(--fontScale)); letter-spacing: 2px;
+    color: rgba(255,255,255,0.5); cursor: pointer; border-radius: 8px;
     transition: color .15s, background-color .15s;
   }
-  .arch-toggle:hover { color: rgba(255,255,255,0.75); background: rgba(255,255,255,0.03); }
-  .arch-caret { font-size: calc(10px * var(--fontScale)); transition: transform .15s; }
-  .arch-toggle.collapsed .arch-caret { transform: rotate(-90deg); }
-  .note-title-input {
-    width: 100%; box-sizing: border-box; font: inherit; font-size: calc(13.5px * var(--fontScale));
-    color: #fff; background: rgba(0,0,0,0.3); border: 1px solid rgba(127,209,185,0.5);
-    border-radius: 6px; padding: 2px 5px; outline: none;
+  .arch-toggle:hover { color: #fff; background: rgba(255,255,255,0.06); }
+  .arch-toggle.open { letter-spacing: 0; }
+  .arch-dots { font-weight: 700; font-size: calc(14px * var(--fontScale)); line-height: 1; }
+  .arch-count { letter-spacing: 0; opacity: .8; }
+
+  /* 展开态里，已收纳的行排在这条分割线下面，跟常驻区隔开。 */
+  .arch-divide {
+    display: flex; align-items: center; gap: 7px;
+    margin: 4px 10px 2px; font-size: calc(10px * var(--fontScale));
+    color: rgba(255,255,255,0.4); letter-spacing: 1px;
+  }
+  .arch-divide::before, .arch-divide::after {
+    content: ''; flex: 1; height: 1px; background: rgba(255,255,255,0.14);
+  }
+
+  /* 点 ✓ 收纳某一行时，那一行自己播放"收起"动画再消失，其余行原地
+     补位——不是整份列表瞬间重排跳一下。--h/--i/--step 由 JS 现填。 */
+  .note-row.collapsing-row {
+    overflow: hidden;
+    animation: noteUndeal .18s cubic-bezier(.45,0,.85,.35) both;
+    animation-delay: calc(var(--i, 0) * var(--step, 34ms));
+    transform-origin: top center; pointer-events: none;
+  }
+  @keyframes noteUndeal {
+    from { opacity: 1; transform: none; max-height: var(--h, 40px); margin-bottom: 3px; }
+    to   { opacity: 0; transform: translateY(-7px) scaleY(.7); max-height: 0; margin-bottom: 0; padding-top: 0; padding-bottom: 0; }
+  }
+
+  /* 点收纳区 toggle 展开时，露出来的每一行逐条从 0 高度铺开——noteUndeal
+     的镜像。--h/--i/--step 由 JS 现填（先测量真实行高再挂动画类，否则
+     测到的是 max-height:0 的初始态）。放宽到 .28s 是故意的：收起要快、
+     展开可以稍微从容一点，跟 ClaudeZy 的 DEAL/FOLD 两套时长一致。 */
+  .note-row.dealing-row {
+    overflow: hidden;
+    animation: noteDeal .22s cubic-bezier(.25,.46,.45,1) both;
+    animation-delay: calc(var(--i, 0) * var(--step, 40ms));
+    transform-origin: top center;
+  }
+  @keyframes noteDeal {
+    from { opacity: 0; transform: translateY(-7px) scaleY(.7); max-height: 0; margin-bottom: 0; padding-top: 0; padding-bottom: 0; }
+    60%  { opacity: 1; }
+    to   { opacity: 1; transform: none; max-height: var(--h, 40px); margin-bottom: 3px; }
   }
 
   /* --- splitter ------------------------------------------------------------ */
@@ -246,7 +293,16 @@
     color: rgba(255,255,255,0.32); font-size: calc(13.5px * var(--fontScale));
   }
   .editor-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .editor-meta { flex: none; padding: 16px 26px 0; font-size: calc(11.5px * var(--fontScale)); color: rgba(255,255,255,0.32); }
+  /* 第一行当标题用：字号明显跳一档，不留就空着——真正显示的标题
+     由 renderer.js 兜底取正文首行，这里只管好看，不管兜底逻辑。 */
+  .editor-heading {
+    flex: none; width: 100%; box-sizing: border-box;
+    margin: 18px 26px 0; padding: 0 0 6px; border: 0; outline: none;
+    background: transparent; color: #fff;
+    font: inherit; font-size: calc(21px * var(--fontScale)); font-weight: 700;
+  }
+  .editor-heading::placeholder { color: rgba(255,255,255,0.26); font-weight: 400; }
+  .editor-meta { flex: none; padding: 4px 26px 0; font-size: calc(11.5px * var(--fontScale)); color: rgba(255,255,255,0.32); }
   .editor {
     flex: 1; overflow-y: auto; padding: 10px 26px 26px;
     font-size: calc(14.5px * var(--fontScale)); line-height: 1.75; color: #eef1f6;
@@ -331,6 +387,7 @@
     <main class="editor-pane pane" id="editorPane">
       <div class="editor-empty" id="editorEmpty">还没有文本，点左上角「+」新建一个</div>
       <div class="editor-wrap" id="editorWrap" style="display:none">
+        <input class="editor-heading" id="editorHeading" placeholder="标题（留空则用下面正文首行）" autocomplete="off">
         <div class="editor-meta" id="editorMeta"></div>
         <div class="editor" id="editor" contenteditable="true" spellcheck="false" data-placeholder="开始输入…"></div>
       </div>

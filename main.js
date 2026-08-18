@@ -430,6 +430,16 @@ function createWindow() {
   });
   win.loadFile('index.html');
 
+  // 打包后没有菜单栏，Electron 默认菜单带的 F12/Ctrl+Shift+I 快捷键也就没了
+  // 挂载的地方——直接在 webContents 上劫持按键，不依赖菜单也能开发者工具。
+  // 排查完 UI 问题后可以删掉。
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const isF12 = input.key === 'F12';
+    const isCtrlShiftI = input.control && input.shift && input.key.toUpperCase() === 'I';
+    if (isF12 || isCtrlShiftI) win.webContents.toggleDevTools();
+  });
+
   // --- 窗口矩形记忆 -------------------------------------------------------
   let boundsSaveTimer = null;
   const rememberBounds = () => {

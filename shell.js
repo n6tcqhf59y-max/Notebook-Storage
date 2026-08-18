@@ -73,12 +73,18 @@
   let sideW = Math.min(SIDE_MAX, Math.max(SIDE_MIN, LS.get('sideW', SIDE_DEFAULT)));
   let collapsed = LS.get('sideCollapsed', 0) === 1;
 
+  // 折叠时宽度变量直接置 0（而不是给 .sidebar 加 display:none），
+  // 这样 CSS 里的 width 过渡才有真实的起止值可以插值。
   function applySide() {
-    root.style.setProperty('--sideW', `${sideW}px`);
+    root.style.setProperty('--sideW', collapsed ? '0px' : `${sideW}px`);
     document.body.classList.toggle('side-collapsed', collapsed);
     invalidateGlass();
   }
   applySide();
+
+  // 单击拽动条折叠/展开的缓动时长，要跟 index.html 里 .sidebar 的
+  // width 过渡时长对上，动效和文字淡入才能同时落地。
+  const SPLIT_FOLD_MS = 300;
 
   let drag = null;
   splitter.addEventListener('mousedown', (e) => {
@@ -86,7 +92,9 @@
     e.preventDefault();
     drag = { x: e.clientX, startW: collapsed ? 0 : sideW, moved: false };
     splitter.classList.add('dragging');
-    document.body.classList.add('splitting');
+    // splitting 负责让两侧文字瞬间隐去；dragging 额外摘掉宽度过渡，
+    // 拖动时宽度才能跟手，不会追着缓动曲线慢半拍。
+    document.body.classList.add('splitting', 'dragging');
   });
 
   window.addEventListener('mousemove', (e) => {
@@ -109,12 +117,18 @@
 
   window.addEventListener('mouseup', () => {
     if (!drag) return;
+    splitter.classList.remove('dragging');
+    document.body.classList.remove('dragging');
     if (!drag.moved) {
+      // 单击：先摘掉 dragging 让宽度过渡重新生效，splitting 留到过渡
+      // 跑完再撤——文字要等宽度落定了才淡回来，不能跟着一起抖。
       collapsed = !collapsed;
       applySide();
+      setTimeout(() => document.body.classList.remove('splitting'), SPLIT_FOLD_MS);
+    } else {
+      // 真拖动：位置已经跟手落定，不用再等过渡，直接放文字回来。
+      document.body.classList.remove('splitting');
     }
-    splitter.classList.remove('dragging');
-    document.body.classList.remove('splitting');
     LS.set('sideW', sideW);
     LS.set('sideCollapsed', collapsed ? 1 : 0);
     drag = null;
