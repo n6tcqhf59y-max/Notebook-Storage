@@ -400,6 +400,26 @@
   .pdlg-btn:hover { background: rgba(255,255,255,0.16); }
   .pdlg-btn.primary { background: rgba(127,209,185,0.92); color: #0b1a15; border-color: transparent; }
   .pdlg-btn.primary:hover { background: #7fd1b9; }
+  /* 危险操作的确认键：红底白字，跟右键菜单里红色的「删除」是同一个信号。 */
+  .pdlg-btn.danger { background: rgba(232,68,54,0.85); color: #fff; border-color: transparent; }
+  .pdlg-btn.danger:hover { background: rgba(240,82,66,0.95); }
+  /* 键盘焦点要看得见：回车确认的是哪个键，得一眼能分辨。 */
+  .pdlg-btn:focus-visible { outline: 2px solid rgba(255,255,255,0.55); outline-offset: 2px; }
+
+  /* 删除确认卡片：左边一个红色垃圾桶小徽章，右边标题 + 说明。 */
+  .pdlg-card.confirm { width: min(380px, 84vw); }
+  .cdlg-head { display: flex; align-items: flex-start; gap: 12px; }
+  .cdlg-icon {
+    flex: none; width: 36px; height: 36px; border-radius: 10px;
+    display: flex; align-items: center; justify-content: center;
+    color: #ff9d8a;
+    background: linear-gradient(160deg, rgba(255,107,107,0.30), rgba(255,107,107,0.12));
+    border: 1px solid rgba(255,107,107,0.38);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 0 0 10px rgba(255,107,107,0.22);
+  }
+  .cdlg-text { flex: 1; min-width: 0; padding-top: 1px; }
+  .pdlg-card.confirm .pdlg-sub { margin-top: 5px; line-height: 1.55; overflow-wrap: anywhere; }
+  .pdlg-card.confirm .pdlg-actions { margin-top: 18px; }
 
   /* --- 收纳区 -------------------------------------------------------------- */
   /* 折叠态是一行居中的"••• 还有 N 个"，展开态变成"▴ 收起"——照抄
@@ -616,6 +636,26 @@
       <div class="pdlg-actions">
         <button class="pdlg-btn" id="fdlgCancel">取消</button>
         <button class="pdlg-btn primary" id="fdlgOk">创建</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="pdlg" id="confirmDlg">
+    <div class="pdlg-card confirm">
+      <div class="cdlg-head">
+        <span class="cdlg-icon">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>
+          </svg>
+        </span>
+        <div class="cdlg-text">
+          <div class="pdlg-title" id="cdlgTitle">删除</div>
+          <div class="pdlg-sub" id="cdlgSub"></div>
+        </div>
+      </div>
+      <div class="pdlg-actions">
+        <button class="pdlg-btn" id="cdlgCancel">取消</button>
+        <button class="pdlg-btn danger" id="cdlgOk">删除</button>
       </div>
     </div>
   </div>

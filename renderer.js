@@ -586,14 +586,54 @@
     else if (e.key === 'Escape') { e.preventDefault(); closeFolderDlg(); }
   });
 
-  function deleteFolder(id) {
+  // --- 删除确认弹窗 ---------------------------------------------------------------
+  // 顶替原生 confirm()：系统对话框是白底 Windows 样式，跟整窗玻璃完全不搭。
+  // 复用新建文件夹那块玻璃卡片，确认键染红表示危险操作。返回 Promise<boolean>。
+  // 键位跟原生 confirm 保持一致：回车＝确认、Esc＝取消，另外点暗纱空白处也是取消。
+  const confirmDlg = document.getElementById('confirmDlg');
+  const cdlgTitle = document.getElementById('cdlgTitle');
+  const cdlgSub = document.getElementById('cdlgSub');
+  const cdlgOk = document.getElementById('cdlgOk');
+  const cdlgCancel = document.getElementById('cdlgCancel');
+  let cdlgResolve = null;
+
+  function askConfirm({ title, sub, okText }) {
+    if (cdlgResolve) cdlgResolve(false);
+    cdlgTitle.textContent = title;
+    cdlgSub.textContent = sub || '';
+    cdlgOk.textContent = okText || '删除';
+    confirmDlg.classList.add('show');
+    cdlgOk.focus();
+    return new Promise((resolve) => { cdlgResolve = resolve; });
+  }
+
+  function closeConfirm(result) {
+    if (!cdlgResolve) return;
+    const resolve = cdlgResolve;
+    cdlgResolve = null;
+    confirmDlg.classList.remove('show');
+    resolve(result);
+  }
+
+  cdlgOk.addEventListener('click', () => closeConfirm(true));
+  cdlgCancel.addEventListener('click', () => closeConfirm(false));
+  confirmDlg.addEventListener('mousedown', (e) => { if (e.target === confirmDlg) closeConfirm(false); });
+  confirmDlg.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); closeConfirm(false); }
+    else if (e.key === 'Enter' && document.activeElement !== cdlgCancel) { e.preventDefault(); closeConfirm(true); }
+  });
+
+  async function deleteFolder(id) {
     const folder = state.folders.find((f) => f.id === id);
     if (!folder) return;
     const count = state.notes.filter((n) => n.folderId === id).length;
-    const msg = count > 0
-      ? `删除文件夹「${folder.name}」吗？里面 ${count} 篇文本会移到未分类，文本本身不会被删除。`
-      : `删除空文件夹「${folder.name}」吗？`;
-    if (!confirm(msg)) return;
+    const ok = await askConfirm({
+      title: '删除文件夹',
+      sub: count > 0
+        ? `「${folder.name}」里的 ${count} 篇文本会移到未分类，文本本身不会被删除。`
+        : `「${folder.name}」是空文件夹。`,
+    });
+    if (!ok || !state.folders.some((f) => f.id === id)) return;
     state.folders = state.folders.filter((f) => f.id !== id);
     for (const n of state.notes) {
       if (n.folderId === id) delete n.folderId;
@@ -684,11 +724,15 @@
     else commit();
   }
 
-  function removeNote(id) {
+  async function removeNote(id) {
     const note = state.notes.find((n) => n.id === id);
     if (!note) return;
-    const ok = confirm(`确定删除「${computeTitle(note)}」吗？此操作不可撤销。`);
-    if (!ok) return;
+    const ok = await askConfirm({
+      title: '删除文本',
+      sub: `「${computeTitle(note)}」会被永久删除，此操作不可撤销。`,
+    });
+    // 弹窗开着的这段时间里，收纳区到期清理可能已经把它删掉了。
+    if (!ok || !state.notes.some((n) => n.id === id)) return;
     state.notes = state.notes.filter((n) => n.id !== id);
     if (state.selectedId === id) {
       const rest = state.notes.filter((n) => !n.archived).sort((a, b) => b.updatedAt - a.updatedAt);
