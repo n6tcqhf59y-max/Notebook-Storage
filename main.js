@@ -23,9 +23,9 @@ function logError(context, err) {
 // 未来数据结构变化时，在这里按 version 逐级迁移，而不是让新代码直接读旧格式。
 function migrate(data) {
   if (!data || typeof data !== 'object' || !Array.isArray(data.notes)) {
-    return { version: SCHEMA_VERSION, notes: [] };
+    return { version: SCHEMA_VERSION, notes: [], folders: [] };
   }
-  return { version: SCHEMA_VERSION, notes: data.notes };
+  return { version: SCHEMA_VERSION, notes: data.notes, folders: Array.isArray(data.folders) ? data.folders : [] };
 }
 
 async function ensureDirs() {
@@ -76,9 +76,9 @@ async function loadNotes() {
   try {
     raw = await fs.readFile(NOTES_PATH, 'utf-8');
   } catch (err) {
-    if (err.code === 'ENOENT') return { version: SCHEMA_VERSION, notes: [] };
+    if (err.code === 'ENOENT') return { version: SCHEMA_VERSION, notes: [], folders: [] };
     logError('loadNotes:readFile', err);
-    return { version: SCHEMA_VERSION, notes: [] };
+    return { version: SCHEMA_VERSION, notes: [], folders: [] };
   }
 
   try {
@@ -92,14 +92,18 @@ async function loadNotes() {
     } catch (copyErr) {
       logError('loadNotes:preserveCorrupt', copyErr);
     }
-    return { version: SCHEMA_VERSION, notes: [] };
+    return { version: SCHEMA_VERSION, notes: [], folders: [] };
   }
 }
 
 async function saveNotes(data) {
   await ensureDirs();
   await backupCurrentFile(false);
-  const payload = { version: SCHEMA_VERSION, notes: Array.isArray(data.notes) ? data.notes : [] };
+  const payload = {
+    version: SCHEMA_VERSION,
+    notes: Array.isArray(data.notes) ? data.notes : [],
+    folders: Array.isArray(data.folders) ? data.folders : [],
+  };
   const json = JSON.stringify(payload, null, 2);
   try {
     // 先写临时文件再 rename，避免写到一半时崩溃/断电导致 notes.json 本身损坏。

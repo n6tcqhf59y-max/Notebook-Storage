@@ -140,6 +140,7 @@
     padding: 14px 14px 10px;
   }
   .sb-title { font-size: calc(13px * var(--fontScale)); font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: rgba(255,255,255,0.55); }
+  .sb-head-btns { display: flex; gap: 6px; }
   .sb-add {
     cursor: pointer; border: 0; background: rgba(255,255,255,0.08);
     color: rgba(255,255,255,0.85); font-size: calc(17px * var(--fontScale)); line-height: 1;
@@ -162,36 +163,63 @@
   .sb-list { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
   .sb-empty { padding: 22px 12px; color: rgba(255,255,255,0.35); font-size: calc(12.5px * var(--fontScale)); line-height: 1.7; text-align: center; }
 
+  /* --- 文件夹是玻璃块，文本是细线分隔的列表 --------------------------------
+     照抄 Dock 侧栏：项目（这里的文件夹）是一块自带高光边的小玻璃板，下面
+     的对话（这里的文本）刻意**不做**成板——板里套板看着乱——而是一串
+     靠行顶 1px 细线隔开的平铺行。两者对鼠标的反应是同一束光（见下面的
+     ::before），只是文件夹多一层玻璃。 */
+  .note-group { display: flex; flex-direction: column; margin: 4px 0 2px; }
   .note-row {
-    position: relative; padding: 9px 10px; margin-bottom: 3px;
-    border-radius: 10px; cursor: pointer;
-    border-left: 2px solid transparent;
+    position: relative; overflow: hidden;
     display: flex; align-items: center; gap: 6px;
-    transition: background-color .12s, border-color .12s;
+    padding: 8px; border-radius: 7px; cursor: pointer;
+    font-size: calc(12.5px * var(--fontScale)); color: rgba(255,255,255,0.74); white-space: nowrap;
+    border-top: 1px solid rgba(255,255,255,0.09);
+    transition: background .2s ease, color .2s ease;
   }
-  .note-row:hover { background: rgba(255,255,255,0.06); }
-  .note-row.on { background: rgba(127,209,185,0.12); border-left-color: #7fd1b9; }
-  /* 标题那一栏要能被压缩，否则长标题会把右边的按钮挤出行外。 */
-  .note-main { flex: 1; min-width: 0; }
-  .note-title {
-    font-size: calc(13.5px * var(--fontScale)); color: #e7eaf0; white-space: nowrap;
+  /* 细线挂在行自己的上边框上而不是兄弟之间，这样折叠时能跟着行一起动画消失。 */
+  .note-row:first-child { border-top-color: transparent; }
+  .note-row:hover {
+    color: #fff; background: rgba(255,255,255,0.07);
+    backdrop-filter: saturate(1.5) brightness(1.12);
+  }
+  .note-row.on { color: #fff; background: rgba(255,255,255,0.13); }
+
+  /* 左边的小圆点：Dock 对话行的 idle 徽标，选中时变青。 */
+  .note-dot {
+    width: calc(17px * var(--fontScale)); height: calc(17px * var(--fontScale)); flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .note-dot::before {
+    content: ''; width: calc(7px * var(--fontScale)); height: calc(7px * var(--fontScale));
+    border-radius: 50%; background: rgba(255,255,255,0.38);
+  }
+  .note-row.on .note-dot::before { background: #7fd1b9; }
+
+  /* 标题 + 一行小字时间，上下叠放；圆点在左边对着这两行居中。 */
+  .note-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; overflow: hidden; }
+  .note-title { overflow: hidden; text-overflow: ellipsis; }
+  .note-time {
+    font-size: calc(10.5px * var(--fontScale)); line-height: 1.1; color: rgba(255,255,255,0.42);
     overflow: hidden; text-overflow: ellipsis;
   }
-  .note-time { margin-top: 2px; font-size: calc(11px * var(--fontScale)); color: rgba(255,255,255,0.34); }
+  .note-row.on .note-time { color: rgba(255,255,255,0.6); }
 
   /* --- 行内的 ✓ / ✕ ------------------------------------------------------- */
-  /* 平时藏起来，鼠标划到行上才浮现——一排常驻的按钮会把列表压得很吵。
-     样式照 ClaudeZy 的 .conv-x / .conv-pin：删除偏红、收纳偏青。 */
-  .note-btns { flex: none; display: flex; gap: 2px; opacity: 0; transition: opacity .15s; }
+  /* 平时藏起来，鼠标划到行上才浮现。照 Dock 的 .conv-btns：竖着叠两个。 */
+  .note-btns {
+    display: flex; flex-direction: column; gap: 2px; flex: none;
+    opacity: 0; transition: opacity .15s;
+  }
   .note-row:hover .note-btns { opacity: 1; }
   .note-x, .note-pin {
     border: 0; background: transparent; color: rgba(255,255,255,0.6);
-    cursor: pointer; font-size: calc(13px * var(--fontScale));
-    padding: 2px 4px; border-radius: 5px; line-height: 1;
-    transition: color .15s, background-color .15s;
+    cursor: pointer; font-size: calc(13px * var(--fontScale)); line-height: 1.2;
+    padding: 0 3px; border-radius: 5px;
+    transition: color .15s;
   }
-  .note-x:hover { color: #ff8a80; background: rgba(255,138,128,0.14); }
-  .note-pin:hover { color: #7fd1b9; background: rgba(127,209,185,0.14); }
+  .note-x:hover { color: #ff8a80; }
+  .note-pin:hover { color: #7fd1b9; }
   /* 已收纳的行：✓ 常亮青色不用 hover 就看得见——它此刻的含义是"点我放回去"，
      藏起来的话用户根本不知道还能移出来。✕ 保持 hover 才出现。 */
   .note-row.archived .note-btns { opacity: 1; }
@@ -202,6 +230,176 @@
   /* 还剩几天。到期是静默删除的，所以倒计时必须一直摆在明面上。 */
   .note-left { margin-left: 6px; font-size: calc(11px * var(--fontScale)); color: rgba(255,255,255,0.34); }
   .note-left.soon { color: #ff9d8a; }
+
+  /* --- 文件夹：玻璃块 ---------------------------------------------------------
+     照抄 Dock 的 .project / .proj-row：发丝边、亮起的上沿、下面留一段真空隙。 */
+  .folder-group { margin-bottom: 8px; }
+  .folder-row {
+    position: relative; overflow: hidden;
+    display: flex; align-items: center; gap: 6px; padding: 8px 9px;
+    border-radius: 11px; cursor: pointer; user-select: none;
+    font-size: calc(13.5px * var(--fontScale)); color: #dfe3ea;
+    background: linear-gradient(158deg, rgba(255,255,255,0.10), rgba(255,255,255,0.035));
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.18),
+      inset 0 0 0 1px rgba(255,255,255,0.07),
+      0 2px 8px rgba(0,0,0,0.22);
+    transition: transform .18s ease, box-shadow .22s ease, background .22s ease;
+  }
+  .folder-row:hover {
+    transform: translateY(-1px);
+    backdrop-filter: saturate(1.5) brightness(1.12);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.30),
+      inset 0 0 0 1px rgba(255,255,255,0.15),
+      0 6px 16px rgba(0,0,0,0.30);
+  }
+  /* 拖着文本悬停到文件夹上：玻璃板染一层青，表示"松手就放进来"。 */
+  .folder-row.drop-target {
+    background: linear-gradient(158deg, rgba(127,209,185,0.30), rgba(127,209,185,0.12));
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.30),
+      inset 0 0 0 1px rgba(127,209,185,0.55),
+      0 6px 16px rgba(0,0,0,0.30);
+  }
+
+  /* 鼠标划过时的光，三层（照抄 Dock，不做"一闪"——那会把视线拉错地方）：
+     1. --mx/--my：光斑停在指针处，指针划过去光也跟着滑过去；
+     2. 一条更柔的光带自己慢慢漂，指针不动时玻璃也"还在动"；
+     3. 行自身的 backdrop-filter，把透过来的背景真正提亮提饱和。 */
+  .folder-row::before, .note-row::before {
+    content: ''; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+    background:
+      radial-gradient(120px 62px at var(--mx, 50%) var(--my, 50%),
+        rgba(255,255,255,0.22), rgba(255,255,255,0.06) 46%, transparent 72%),
+      linear-gradient(102deg, transparent 34%, rgba(255,255,255,0.10) 50%, transparent 66%);
+    background-size: auto, 260% 100%;
+    background-position: 0 0, 0% 0;
+    opacity: 0; transition: opacity .22s ease;
+    z-index: 0;
+  }
+  .folder-row:hover::before, .note-row:hover::before {
+    opacity: 1; animation: tileDrift 3.6s ease-in-out infinite alternate;
+  }
+  /* 光层是定位元素，默认会盖在文字上把字洗白——内容整体浮到它上面。 */
+  .folder-row > *, .note-row > * { position: relative; z-index: 1; }
+  @keyframes tileDrift {
+    from { background-position: 0 0, 8% 0; }
+    to   { background-position: 0 0, 92% 0; }
+  }
+
+  .folder-caret {
+    width: 12px; font-size: calc(10px * var(--fontScale)); color: rgba(255,255,255,0.5);
+    transition: transform .15s;
+  }
+  /* .folding 是收起动画还在播：行还在往外走、collapsed 还没翻，但箭头必须
+     现在就转——等动画播完再转，这一下点击会显得没反应。 */
+  .folder-group.collapsed .folder-caret, .folder-group.folding .folder-caret { transform: rotate(-90deg); }
+  /* 宽度只包住自己的字，数量小片才能贴着名字而不是被甩到最右边。 */
+  .folder-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 折叠时文件夹里的文本看不见了，名字旁边挂一个玻璃小片报数量；展开时藏起来。 */
+  .folder-count {
+    flex: none; box-sizing: border-box;
+    min-width: calc(17px * var(--fontScale)); height: calc(17px * var(--fontScale));
+    padding: 0 calc(5px * var(--fontScale));
+    display: none; align-items: center; justify-content: center;
+    border-radius: calc(9px * var(--fontScale));
+    font-size: calc(11px * var(--fontScale)); font-weight: 800; line-height: 1; letter-spacing: .3px;
+    color: #eafff7;
+    background: linear-gradient(160deg, rgba(127,209,185,0.34), rgba(127,209,185,0.15));
+    border: 1px solid rgba(127,209,185,0.5);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.30), 0 0 8px rgba(127,209,185,0.35);
+  }
+  .folder-group.collapsed .folder-count, .folder-group.folding .folder-count { display: inline-flex; }
+  .folder-count:empty { display: none !important; }
+  /* hover 才出现的 ＋：在这个文件夹里新建文本。钉在最右边。 */
+  .folder-plus {
+    opacity: 0; border: 0; background: transparent; color: rgba(255,255,255,0.7);
+    cursor: pointer; font-size: calc(16px * var(--fontScale)); line-height: 1; padding: 0 4px; border-radius: 6px;
+    margin-left: auto;
+  }
+  .folder-row:hover .folder-plus { opacity: 1; }
+  .folder-plus:hover { background: rgba(255,255,255,0.16); color: #fff; }
+  .folder-group.collapsed .note-group { display: none; }
+  .folder-empty {
+    padding: 8px 8px 8px 31px; font-size: calc(11.5px * var(--fontScale)); color: rgba(255,255,255,0.3);
+  }
+
+  /* 新建出来的文件夹：玻璃板从上方轻轻落进来，而不是凭空出现。 */
+  .folder-group.just-added .folder-row { animation: folderIn .34s cubic-bezier(.2,.9,.3,1.2) both; }
+  @keyframes folderIn {
+    from { opacity: 0; transform: translateY(-10px) scale(.96); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  /* 被拖动的行：浮起来一层，其余行照常。 */
+  .note-row.dragging-row { background: rgba(255,255,255,0.2); color: #fff; opacity: .6; }
+  body.note-dragging .note-title { user-select: none; }
+
+  /* "未分类" 粗分隔线，照 Dock 的 .conv-divide。拖动时变亮，因为它此刻
+     就是"挪出文件夹"的落点。 */
+  .unfiled-divide {
+    display: flex; align-items: center; gap: 7px; margin: 7px 14px 5px; padding: 3px 0;
+    font-size: calc(10px * var(--fontScale)); color: rgba(255,255,255,0.45);
+    letter-spacing: 1px; user-select: none; white-space: nowrap; border-radius: 6px;
+    transition: color .15s, background-color .15s;
+  }
+  .unfiled-divide::before, .unfiled-divide::after {
+    content: ''; flex: 1; height: 3px; border-radius: 2px;
+    background: rgba(255,255,255,0.26); transition: background .15s;
+  }
+  body.note-dragging .unfiled-divide { color: rgba(255,255,255,0.8); }
+  body.note-dragging .unfiled-divide::before, body.note-dragging .unfiled-divide::after { background: rgba(255,255,255,0.5); }
+  .unfiled-divide.drop-target { color: #fff; background: rgba(127,209,185,0.14); }
+  .unfiled-divide.drop-target::before, .unfiled-divide.drop-target::after { background: #7fd1b9; }
+
+  /* --- 新建 / 重命名文件夹弹窗 -------------------------------------------------
+     照抄 Dock 的「新建项目」卡片：整窗压一层暗纱，中间一块玻璃卡片。 */
+  .pdlg {
+    position: fixed; inset: 0; z-index: 60; display: none;
+    align-items: center; justify-content: center;
+    background: rgba(6, 8, 12, 0.34); backdrop-filter: blur(10px) saturate(1.1);
+    -webkit-app-region: no-drag;
+  }
+  .pdlg.show { display: flex; animation: pdlgFade .16s ease both; }
+  .pdlg.show .pdlg-card { animation: pdlgPop .22s cubic-bezier(.2,.9,.3,1.15) both; }
+  @keyframes pdlgFade { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes pdlgPop { from { opacity: 0; transform: translateY(8px) scale(.97); } to { opacity: 1; transform: none; } }
+  .pdlg-card {
+    width: min(420px, 84vw); box-sizing: border-box; padding: 22px 22px 18px;
+    background: rgba(20, 24, 34, 0.72);
+    backdrop-filter: blur(30px) saturate(1.3);
+    border: 1px solid rgba(255,255,255,0.12); border-radius: 16px;
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.14),
+      inset 0 0 0 1px rgba(255,255,255,0.05),
+      0 24px 70px rgba(0,0,0,0.55);
+    color: #eef1f6;
+  }
+  .pdlg-title { font-size: 15px; font-weight: 700; }
+  .pdlg-sub { font-size: 12px; color: rgba(255,255,255,0.55); margin-top: 4px; }
+  .pdlg-input {
+    width: 100%; box-sizing: border-box; margin-top: 15px;
+    padding: 10px 12px; border-radius: 10px;
+    background: rgba(0,0,0,0.30); border: 1px solid rgba(255,255,255,0.14);
+    color: #eef1f6; font: 13px "Segoe UI", system-ui, sans-serif;
+    outline: none; transition: border-color .15s, background .15s;
+    user-select: text;
+  }
+  .pdlg-input::placeholder { color: rgba(255,255,255,0.32); }
+  .pdlg-input:focus { border-color: rgba(127,209,185,0.55); background: rgba(0,0,0,0.42); }
+  /* 常驻占位而不是 display:none，出错提示冒出来时卡片不会跳高度。 */
+  .pdlg-msg { min-height: 17px; margin-top: 8px; font-size: 12px; line-height: 1.45; color: rgba(255,255,255,0.5); }
+  .pdlg-msg.bad { color: #f2a58c; }
+  .pdlg-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 10px; }
+  .pdlg-btn {
+    border: 1px solid rgba(255,255,255,0.16); border-radius: 10px; padding: 8px 16px;
+    font: 600 12.5px "Segoe UI", sans-serif; color: #eef1f6; cursor: pointer;
+    background: rgba(255,255,255,0.08); transition: background .15s;
+  }
+  .pdlg-btn:hover { background: rgba(255,255,255,0.16); }
+  .pdlg-btn.primary { background: rgba(127,209,185,0.92); color: #0b1a15; border-color: transparent; }
+  .pdlg-btn.primary:hover { background: #7fd1b9; }
 
   /* --- 收纳区 -------------------------------------------------------------- */
   /* 折叠态是一行居中的"••• 还有 N 个"，展开态变成"▴ 收起"——照抄
@@ -234,14 +432,13 @@
   /* 点 ✓ 收纳某一行时，那一行自己播放"收起"动画再消失，其余行原地
      补位——不是整份列表瞬间重排跳一下。--h/--i/--step 由 JS 现填。 */
   .note-row.collapsing-row {
-    overflow: hidden;
     animation: noteUndeal .18s cubic-bezier(.45,0,.85,.35) both;
     animation-delay: calc(var(--i, 0) * var(--step, 34ms));
     transform-origin: top center; pointer-events: none;
   }
   @keyframes noteUndeal {
-    from { opacity: 1; transform: none; max-height: var(--h, 40px); margin-bottom: 3px; }
-    to   { opacity: 0; transform: translateY(-7px) scaleY(.7); max-height: 0; margin-bottom: 0; padding-top: 0; padding-bottom: 0; }
+    from { opacity: 1; transform: none; max-height: var(--h, 40px); padding-top: 8px; padding-bottom: 8px; }
+    to   { opacity: 0; transform: translateY(-7px) scaleY(.7); max-height: 0; padding-top: 0; padding-bottom: 0; border-top-color: transparent; }
   }
 
   /* 点收纳区 toggle 展开时，露出来的每一行逐条从 0 高度铺开——noteUndeal
@@ -249,15 +446,14 @@
      测到的是 max-height:0 的初始态）。放宽到 .28s 是故意的：收起要快、
      展开可以稍微从容一点，跟 ClaudeZy 的 DEAL/FOLD 两套时长一致。 */
   .note-row.dealing-row {
-    overflow: hidden;
     animation: noteDeal .22s cubic-bezier(.25,.46,.45,1) both;
     animation-delay: calc(var(--i, 0) * var(--step, 40ms));
     transform-origin: top center;
   }
   @keyframes noteDeal {
-    from { opacity: 0; transform: translateY(-7px) scaleY(.7); max-height: 0; margin-bottom: 0; padding-top: 0; padding-bottom: 0; }
+    from { opacity: 0; transform: translateY(-9px) scaleY(.7); max-height: 0; padding-top: 0; padding-bottom: 0; border-top-color: transparent; }
     60%  { opacity: 1; }
-    to   { opacity: 1; transform: none; max-height: var(--h, 40px); margin-bottom: 3px; }
+    to   { opacity: 1; transform: none; max-height: var(--h, 40px); padding-top: 8px; padding-bottom: 8px; }
   }
 
   /* --- splitter ------------------------------------------------------------ */
@@ -295,8 +491,11 @@
   .editor-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   /* 第一行当标题用：字号明显跳一档，不留就空着——真正显示的标题
      由 renderer.js 兜底取正文首行，这里只管好看，不管兜底逻辑。 */
+  /* 宽度必须交给 stretch 算，不能写 width:100%——100% 再加左右 26px 外边距
+     会比面板宽出一截，新建文本时 focus() 这个框，浏览器为了把它整个露出来
+     会把 overflow:hidden 的面板横向卷走 26px，之后所有文本都贴着左边沿。 */
   .editor-heading {
-    flex: none; width: 100%; box-sizing: border-box;
+    flex: none; width: auto; min-width: 0; align-self: stretch; box-sizing: border-box;
     margin: 18px 26px 0; padding: 0 0 6px; border: 0; outline: none;
     background: transparent; color: #fff;
     font: inherit; font-size: calc(21px * var(--fontScale)); font-weight: 700;
@@ -349,9 +548,12 @@
   }
   .ctx-item {
     padding: 8px 10px; border-radius: 7px; cursor: pointer;
-    color: #e7451f; white-space: nowrap;
+    color: #e7eaf0; white-space: nowrap;
   }
-  .ctx-item:hover { background: rgba(232, 68, 54, 0.16); }
+  .ctx-item:hover { background: rgba(255,255,255,0.08); }
+  .ctx-item.danger { color: #e7451f; }
+  .ctx-item.danger:hover { background: rgba(232, 68, 54, 0.16); }
+  .ctx-sep { height: 1px; margin: 4px 6px; background: rgba(255,255,255,0.1); }
 </style>
 </head>
 <body>
@@ -365,7 +567,7 @@
     </button>
     <button class="ctl" id="btnMax" title="最大化">
       <svg class="ico-max" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="3"/></svg>
-      <svg class="ico-restore" viewBox="0 0 24 24"><path d="M9 9V6.5A1.5 1.5 0 0 1 10.5 5h7A1.5 1.5 0 0 1 19 6.5v7A1.5 1.5 0 0 1 17.5 15H15"/><rect x="5" y="9" width="10" height="10" rx="2.5"/></svg>
+      <svg class="ico-restore" viewBox="0 0 24 24"><rect x="5.5" y="8.5" width="10" height="10" rx="2.5"/><path d="M8.5 8.5V8a2.5 2.5 0 0 1 2.5-2.5h5A2.5 2.5 0 0 1 18.5 8v5a2.5 2.5 0 0 1-2.5 2.5h-.5"/></svg>
     </button>
     <button class="ctl close" id="btnClose" title="关闭">
       <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -376,7 +578,15 @@
     <aside class="sidebar pane" id="sidebar">
       <div class="sb-head">
         <span class="sb-title">文本列表</span>
-        <button class="sb-add" id="btnNew" title="新建文本">+</button>
+        <div class="sb-head-btns">
+          <button class="sb-add" id="btnNewFolder" title="新建文件夹">
+            <svg viewBox="0 0 24 24" width="14" height="14" style="display:block" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>
+              <path d="M12 12v4M10 14h4"/>
+            </svg>
+          </button>
+          <button class="sb-add" id="btnNew" title="新建文本">+</button>
+        </div>
       </div>
       <div class="sb-search-wrap">
         <input type="text" id="searchInput" class="sb-search" placeholder="搜索标题或正文…">
@@ -395,8 +605,19 @@
   </div>
 
   <div class="hovertip" id="hovertip"><div class="tip-head" id="tipHead"></div></div>
-  <div class="ctx-menu" id="ctxMenu" style="display:none">
-    <div class="ctx-item" id="ctxDelete">删除</div>
+  <div class="ctx-menu" id="ctxMenu" style="display:none"></div>
+
+  <div class="pdlg" id="folderDlg">
+    <div class="pdlg-card">
+      <div class="pdlg-title" id="fdlgTitle">新建文件夹</div>
+      <div class="pdlg-sub" id="fdlgSub">给文件夹起个名字</div>
+      <input class="pdlg-input" id="fdlgInput" spellcheck="false" autocomplete="off" maxlength="60" placeholder="例如：西藏项目">
+      <div class="pdlg-msg" id="fdlgMsg"></div>
+      <div class="pdlg-actions">
+        <button class="pdlg-btn" id="fdlgCancel">取消</button>
+        <button class="pdlg-btn primary" id="fdlgOk">创建</button>
+      </div>
+    </div>
   </div>
 
   <script src="glass.js"></script>

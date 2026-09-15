@@ -10,10 +10,19 @@
   const hovertip = document.getElementById('hovertip');
   const tipHead = document.getElementById('tipHead');
   const ctxMenu = document.getElementById('ctxMenu');
-  const ctxDelete = document.getElementById('ctxDelete');
+  const btnNewFolder = document.getElementById('btnNewFolder');
 
-  const state = { notes: [], selectedId: null };
+  const state = { notes: [], folders: [], selectedId: null };
   let saveTimer = null;
+  // 正在被拖动的文本 id——文件夹头、"未分类"分隔线在 dragover/drop 时读它。
+  let draggingNoteId = null;
+  // 展开文件夹时要不要放"铺开"动画，跟 dealArchive 是同一个道理，只是要
+  // 按 id 区分——同一时刻可能不止一个文件夹在展开。
+  const dealFolders = new Set();
+  // 正在播收起动画的文件夹 -> 收尾的 setTimeout。动画中途再点一次要能取消它。
+  const folderAnimating = new Map();
+  // 刚新建的文件夹 id，只在建出来那一次渲染里播"落进来"的动画。
+  let justAddedFolder = null;
 
   const DAY_MS = 24 * 3600 * 1000;
   // 收纳区的保留期。计时从**收纳那一刻**（archivedAt）开始，而不是从最后一次
@@ -39,7 +48,7 @@
   function scheduleSave() {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      window.notesAPI.save({ notes: state.notes }).catch((err) => {
+      window.notesAPI.save({ notes: state.notes, folders: state.folders }).catch((err) => {
         console.error('保存失败', err);
         editorMeta.textContent = '保存失败，请检查磁盘空间或权限（详情见 error.log）';
       });
@@ -104,11 +113,51 @@
     hovertip.style.top = `${r.bottom + 8}px`;
   }
 
-  function showCtxMenu(x, y, id) {
+  // 右键菜单的内容按目标类型（文本 / 文件夹）现拼，不再是写死的单个"删除"。
+  function showCtxMenu(x, y, type, id) {
+    ctxMenu.innerHTML = '';
+
+    const addItem = (label, handler, danger) => {
+      const item = document.createElement('div');
+      item.className = 'ctx-item' + (danger ? ' danger' : '');
+      item.textContent = label;
+      item.addEventListener('click', (e) => {
+        e.stopPropagation();
+        ctxMenu.style.display = 'none';
+        handler();
+      });
+      ctxMenu.appendChild(item);
+    };
+    const addSep = () => {
+      const sep = document.createElement('div');
+      sep.className = 'ctx-sep';
+      ctxMenu.appendChild(sep);
+    };
+
+    if (type === 'note') {
+      const note = state.notes.find((n) => n.id === id);
+      if (!note) return;
+      if (state.folders.length) {
+        for (const f of state.folders) {
+          if (note.folderId === f.id) continue;
+          addItem(`移到「${f.name || '未命名文件夹'}」`, () => moveNoteToFolder(id, f.id));
+        }
+        if (note.folderId) addItem('移出文件夹', () => moveNoteToFolder(id, null));
+        addSep();
+      }
+      addItem('新建文件夹并移入…', () => openFolderDlg({ mode: 'create', thenMoveNoteId: id }));
+      addSep();
+      addItem('删除', () => removeNote(id), true);
+    } else if (type === 'folder') {
+      addItem('在此新建文本', () => createNote(id));
+      addItem('重命名…', () => openFolderDlg({ mode: 'rename', folderId: id }));
+      addSep();
+      addItem('删除文件夹', () => deleteFolder(id), true);
+    }
+
     ctxMenu.style.display = 'block';
     ctxMenu.style.left = `${x}px`;
     ctxMenu.style.top = `${y}px`;
-    ctxMenu.dataset.id = id;
   }
 
   function buildRow(note, isArchived) {
@@ -117,6 +166,10 @@
       + (note.id === state.selectedId ? ' on' : '')
       + (isArchived ? ' archived' : '');
     row.dataset.id = note.id;
+    row.draggable = true;
+
+    const dot = document.createElement('span');
+    dot.className = 'note-dot';
 
     const main = document.createElement('div');
     main.className = 'note-main';
@@ -155,6 +208,7 @@
     btns.appendChild(btnX);
     btns.appendChild(btnPin);
 
+    row.appendChild(dot);
     row.appendChild(main);
     row.appendChild(btns);
 
@@ -173,9 +227,25 @@
     });
     row.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      showCtxMenu(e.clientX, e.clientY, note.id);
+      showCtxMenu(e.clientX, e.clientY, 'note', note.id);
     });
     attachTooltip(titleEl, () => computeTitle(note));
+
+    // 拖到文件夹头上挪进去、拖到"未分类"分隔线上挪出来——落点的
+    // dragover/drop 在 buildFolderGroup / renderList 里挂。这里只管
+    // 拖动本身的起止状态。
+    row.addEventListener('dragstart', (e) => {
+      draggingNoteId = note.id;
+      row.classList.add('dragging-row');
+      document.body.classList.add('note-dragging');
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+    });
+    row.addEventListener('dragend', () => {
+      draggingNoteId = null;
+      row.classList.remove('dragging-row');
+      document.body.classList.remove('note-dragging');
+      document.querySelectorAll('.drop-target').forEach((el) => el.classList.remove('drop-target'));
+    });
 
     return row;
   }
@@ -246,12 +316,298 @@
         divide.textContent = '收纳区 · 到期自动清理';
         noteList.appendChild(divide);
         const rows = archived.map((note) => buildRow(note, true));
-        rows.forEach((row) => noteList.appendChild(row));
+        noteList.appendChild(buildGroup(rows));
         if (shouldDeal) dealRows(rows);
       }
     }
 
-    for (const note of active) noteList.appendChild(buildRow(note, false));
+    // 没建过文件夹的人完全看不出这里多了什么——照旧铺平列表。
+    // 建了文件夹之后才分组：每个文件夹一块，剩下没归类的排在
+    // "未分类" 分隔线下面。
+    if (!state.folders.length) {
+      noteList.appendChild(buildGroup(active.map((note) => buildRow(note, false))));
+      return;
+    }
+
+    const byFolder = new Map(state.folders.map((f) => [f.id, []]));
+    const unfiled = [];
+    for (const note of active) {
+      const bucket = note.folderId && byFolder.has(note.folderId) ? byFolder.get(note.folderId) : null;
+      if (bucket) bucket.push(note);
+      else unfiled.push(note);
+    }
+
+    const folders = state.folders.slice().sort((a, b) => a.createdAt - b.createdAt);
+    for (const folder of folders) {
+      noteList.appendChild(buildFolderGroup(folder, byFolder.get(folder.id) || [], q));
+    }
+
+    const unfiledDivide = document.createElement('div');
+    unfiledDivide.className = 'unfiled-divide';
+    unfiledDivide.textContent = '未分类';
+    unfiledDivide.addEventListener('dragover', (e) => {
+      if (!draggingNoteId) return;
+      e.preventDefault();
+      unfiledDivide.classList.add('drop-target');
+    });
+    unfiledDivide.addEventListener('dragleave', () => unfiledDivide.classList.remove('drop-target'));
+    unfiledDivide.addEventListener('drop', (e) => {
+      e.preventDefault();
+      unfiledDivide.classList.remove('drop-target');
+      if (draggingNoteId) moveNoteToFolder(draggingNoteId, null);
+    });
+    noteList.appendChild(unfiledDivide);
+    noteList.appendChild(buildGroup(unfiled.map((note) => buildRow(note, false))));
+  }
+
+  // 一串文本行装进同一个容器，:first-child 才能把第一行顶上的细线去掉。
+  function buildGroup(rows) {
+    const group = document.createElement('div');
+    group.className = 'note-group';
+    rows.forEach((row) => group.appendChild(row));
+    return group;
+  }
+
+  // 单个文件夹：上面一块玻璃板（箭头 · 名字 · 折叠时的数量小片 · hover 的 ＋），
+  // 下面是这个文件夹里的文本行。结构照抄 Dock 的 .project > .proj-row + .convs。
+  function buildFolderGroup(folder, notes, q) {
+    // 搜索有命中时强制展开，跟收纳区一个道理：收着的文件夹会让用户
+    // 以为搜索没搜到。
+    const collapsed = !!folder.collapsed && !q;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'folder-group'
+      + (collapsed ? ' collapsed' : '')
+      + (justAddedFolder === folder.id ? ' just-added' : '');
+    wrap.dataset.id = folder.id;
+
+    const row = document.createElement('div');
+    row.className = 'folder-row';
+    row.dataset.id = folder.id;
+
+    const caret = document.createElement('span');
+    caret.className = 'folder-caret';
+    caret.textContent = '▾';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'folder-name';
+    nameEl.textContent = folder.name || '未命名文件夹';
+
+    const countEl = document.createElement('span');
+    countEl.className = 'folder-count';
+    countEl.textContent = notes.length ? String(notes.length) : '';
+
+    const plus = document.createElement('button');
+    plus.className = 'folder-plus';
+    plus.textContent = '＋';
+    plus.title = '在这个文件夹里新建文本';
+
+    row.appendChild(caret);
+    row.appendChild(nameEl);
+    row.appendChild(countEl);
+    row.appendChild(plus);
+
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('.folder-plus')) return;
+      toggleFolder(folder.id);
+    });
+    plus.addEventListener('click', (e) => {
+      e.stopPropagation();
+      createNote(folder.id);
+    });
+    row.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.folder-plus')) return;
+      e.stopPropagation();
+      openFolderDlg({ mode: 'rename', folderId: folder.id });
+    });
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      showCtxMenu(e.clientX, e.clientY, 'folder', folder.id);
+    });
+    row.addEventListener('dragover', (e) => {
+      if (!draggingNoteId) return;
+      e.preventDefault();
+      row.classList.add('drop-target');
+    });
+    row.addEventListener('dragleave', (e) => {
+      if (!row.contains(e.relatedTarget)) row.classList.remove('drop-target');
+    });
+    row.addEventListener('drop', (e) => {
+      e.preventDefault();
+      row.classList.remove('drop-target');
+      if (draggingNoteId) moveNoteToFolder(draggingNoteId, folder.id);
+    });
+    attachTooltip(nameEl, () => folder.name || '未命名文件夹');
+
+    wrap.appendChild(row);
+
+    const group = buildGroup(collapsed ? [] : notes.map((note) => buildRow(note, false)));
+    if (!collapsed && !notes.length) {
+      const empty = document.createElement('div');
+      empty.className = 'folder-empty';
+      empty.textContent = '空文件夹 · 把文本拖到上面放进来';
+      group.appendChild(empty);
+    }
+    wrap.appendChild(group);
+
+    // 行已经挂进来量得到高度了，才能挂动画类——dealRows 里先量后挂。
+    // 这里 wrap 还没进文档，推迟到本轮渲染结束再铺。
+    if (!collapsed && dealFolders.has(folder.id)) {
+      const rows = [...group.querySelectorAll('.note-row')];
+      queueMicrotask(() => dealRows(rows));
+    }
+    dealFolders.delete(folder.id);
+
+    return wrap;
+  }
+
+  // 收起时照 Dock 的 foldProject：**最后一行先走**，整串从底下往上卷进
+  // 文件夹板里，而不是从板子底下塌掉。箭头在点下去那一刻就转（.folding），
+  // collapsed 等最后一行走完才翻。动画中途再点一次＝撤销这次收起。
+  function toggleFolder(id) {
+    const folder = state.folders.find((f) => f.id === id);
+    if (!folder) return;
+    const wrap = noteList.querySelector(`.folder-group[data-id="${id}"]`);
+
+    if (folderAnimating.has(id)) {
+      clearTimeout(folderAnimating.get(id));
+      folderAnimating.delete(id);
+      renderList(searchInput.value);
+      return;
+    }
+
+    if (folder.collapsed) {
+      folder.collapsed = false;
+      dealFolders.add(id);
+      scheduleSave();
+      renderList(searchInput.value);
+      return;
+    }
+
+    const rows = wrap ? [...wrap.querySelectorAll('.note-row')] : [];
+    if (!rows.length) {
+      folder.collapsed = true;
+      scheduleSave();
+      renderList(searchInput.value);
+      return;
+    }
+    wrap.classList.add('folding');
+    const t = collapseRows(rows.slice().reverse(), () => {
+      folderAnimating.delete(id);
+      folder.collapsed = true;
+      scheduleSave();
+      renderList(searchInput.value);
+    });
+    folderAnimating.set(id, t);
+  }
+
+  function createFolder(name) {
+    const folder = { id: crypto.randomUUID(), name, createdAt: Date.now(), collapsed: false };
+    state.folders.push(folder);
+    justAddedFolder = folder.id;
+    scheduleSave();
+    renderList(searchInput.value);
+    justAddedFolder = null;
+    return folder;
+  }
+
+  // --- 新建 / 重命名文件夹弹窗 ----------------------------------------------------
+  // 照 Dock 的「新建项目」：点按钮弹一块居中的玻璃卡片，一个输入框、取消/创建。
+  // 回车确认、Esc 取消、点暗纱空白处关闭。重名直接拦下，在卡片里说原因。
+  const folderDlg = document.getElementById('folderDlg');
+  const fdlgTitle = document.getElementById('fdlgTitle');
+  const fdlgSub = document.getElementById('fdlgSub');
+  const fdlgInput = document.getElementById('fdlgInput');
+  const fdlgMsg = document.getElementById('fdlgMsg');
+  const fdlgOk = document.getElementById('fdlgOk');
+  // { mode: 'create' | 'rename', folderId?, thenMoveNoteId? }
+  let fdlgCtx = null;
+
+  function fdlgSay(text, bad) {
+    fdlgMsg.textContent = text || '';
+    fdlgMsg.classList.toggle('bad', !!bad);
+  }
+
+  function openFolderDlg(ctx) {
+    fdlgCtx = ctx;
+    fdlgSay('');
+    if (ctx.mode === 'rename') {
+      const folder = state.folders.find((f) => f.id === ctx.folderId);
+      if (!folder) return;
+      fdlgTitle.textContent = '重命名文件夹';
+      fdlgSub.textContent = `当前名字：${folder.name}`;
+      fdlgOk.textContent = '保存';
+      fdlgInput.value = folder.name || '';
+    } else {
+      fdlgTitle.textContent = '新建文件夹';
+      fdlgSub.textContent = ctx.thenMoveNoteId ? '建好后这篇文本会直接放进去' : '给文件夹起个名字';
+      fdlgOk.textContent = '创建';
+      fdlgInput.value = '';
+    }
+    folderDlg.classList.add('show');
+    fdlgInput.focus();
+    fdlgInput.select();
+  }
+
+  function closeFolderDlg() {
+    folderDlg.classList.remove('show');
+    fdlgCtx = null;
+  }
+
+  function confirmFolderDlg() {
+    if (!fdlgCtx) return;
+    const name = fdlgInput.value.trim();
+    if (!name) { fdlgSay('名字不能为空', true); fdlgInput.focus(); return; }
+    const dupe = state.folders.find((f) => f.id !== fdlgCtx.folderId
+      && (f.name || '').trim().toLowerCase() === name.toLowerCase());
+    if (dupe) { fdlgSay(`已经有一个叫「${dupe.name}」的文件夹了`, true); fdlgInput.focus(); return; }
+
+    const ctx = fdlgCtx;
+    closeFolderDlg();
+    if (ctx.mode === 'rename') {
+      const folder = state.folders.find((f) => f.id === ctx.folderId);
+      if (!folder) return;
+      folder.name = name;
+      scheduleSave();
+      renderList(searchInput.value);
+    } else {
+      const folder = createFolder(name);
+      if (ctx.thenMoveNoteId) moveNoteToFolder(ctx.thenMoveNoteId, folder.id);
+    }
+  }
+
+  fdlgOk.addEventListener('click', confirmFolderDlg);
+  document.getElementById('fdlgCancel').addEventListener('click', closeFolderDlg);
+  folderDlg.addEventListener('mousedown', (e) => { if (e.target === folderDlg) closeFolderDlg(); });
+  fdlgInput.addEventListener('input', () => fdlgSay(''));
+  folderDlg.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); confirmFolderDlg(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeFolderDlg(); }
+  });
+
+  function deleteFolder(id) {
+    const folder = state.folders.find((f) => f.id === id);
+    if (!folder) return;
+    const count = state.notes.filter((n) => n.folderId === id).length;
+    const msg = count > 0
+      ? `删除文件夹「${folder.name}」吗？里面 ${count} 篇文本会移到未分类，文本本身不会被删除。`
+      : `删除空文件夹「${folder.name}」吗？`;
+    if (!confirm(msg)) return;
+    state.folders = state.folders.filter((f) => f.id !== id);
+    for (const n of state.notes) {
+      if (n.folderId === id) delete n.folderId;
+    }
+    scheduleSave();
+    renderList(searchInput.value);
+  }
+
+  function moveNoteToFolder(noteId, folderId) {
+    const note = state.notes.find((n) => n.id === noteId);
+    if (!note) return;
+    if (folderId) note.folderId = folderId; else delete note.folderId;
+    scheduleSave();
+    renderList(searchInput.value);
   }
 
   // --- 折叠 / 展开动画 ---------------------------------------------------------
@@ -266,16 +622,18 @@
     return n > 1 ? Math.min(cfg.maxStep, (cfg.total - cfg.dur) / (n - 1)) : 0;
   }
 
+  // rows 的先后就是离场的先后；想从底下往上卷，调用方先 reverse 再传。
+  // 返回收尾的 timer，调用方可以拿它取消。
   function collapseRows(rows, done) {
-    if (!rows.length) { done(); return; }
+    if (!rows.length) { done(); return null; }
     const step = stagger(rows.length, FOLD);
     rows.forEach((el, i) => {
       el.style.setProperty('--h', `${el.offsetHeight}px`);
       el.style.setProperty('--i', i);
       el.style.setProperty('--step', `${step}ms`);
-      el.classList.add('collapsing-row');
     });
-    setTimeout(done, (rows.length - 1) * step + FOLD.dur + 30);
+    rows.forEach((el) => el.classList.add('collapsing-row'));
+    return setTimeout(done, (rows.length - 1) * step + FOLD.dur + 30);
   }
 
   // 展开收纳区时，新铺出来的行逐条播 noteDeal——测量要趁行还没挂动画类
@@ -484,7 +842,9 @@
     renderEditor();
   }
 
-  function createNote() {
+  // folderId 由文件夹板上的 ＋ 传进来：新文本直接落在那个文件夹里，
+  // 文件夹收着的话顺手展开，不然新建完在列表里看不见它。
+  function createNote(folderId) {
     const now = Date.now();
     const note = {
       id: crypto.randomUUID(),
@@ -493,6 +853,11 @@
       createdAt: now,
       updatedAt: now,
     };
+    const folder = typeof folderId === 'string' ? state.folders.find((f) => f.id === folderId) : null;
+    if (folder) {
+      note.folderId = folder.id;
+      if (folder.collapsed) folder.collapsed = false;
+    }
     state.notes.unshift(note);
     state.selectedId = note.id;
     scheduleSave();
@@ -501,21 +866,27 @@
     editorHeading.focus();
   }
 
-  btnNew.addEventListener('click', createNote);
+  btnNew.addEventListener('click', () => createNote());
+  btnNewFolder.addEventListener('click', () => openFolderDlg({ mode: 'create' }));
+
+  // 鼠标在行里的位置（百分比）写到那一行上，光斑就停在指针处、跟着滑。
+  // 委托在列表上而不是每行各挂一个：renderList 随时整份重建。
+  noteList.addEventListener('mousemove', (e) => {
+    const tile = e.target.closest('.note-row, .folder-row');
+    if (!tile) return;
+    const r = tile.getBoundingClientRect();
+    tile.style.setProperty('--mx', `${((e.clientX - r.left) / r.width * 100).toFixed(1)}%`);
+    tile.style.setProperty('--my', `${((e.clientY - r.top) / r.height * 100).toFixed(1)}%`);
+  });
   searchInput.addEventListener('input', () => renderList(searchInput.value));
 
   document.addEventListener('click', () => { ctxMenu.style.display = 'none'; });
-  ctxDelete.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const id = ctxMenu.dataset.id;
-    ctxMenu.style.display = 'none';
-    removeNote(id);
-  });
 
   // --- boot -----------------------------------------------------------------
 
   window.notesAPI.load().then((data) => {
     state.notes = (data && data.notes) || [];
+    state.folders = (data && data.folders) || [];
     // 旧版本标题存在 note.title/titleManual 上，标题栏拆成第一行输入框
     // 之后这两个字段就没用了——手动改过的标题先原样搬进 heading，
     // 不然用户之前认真起的标题会在这次改版里凭空消失。
