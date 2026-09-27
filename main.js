@@ -508,6 +508,10 @@ function watchDisplays() {
 
 ipcMain.handle('notes:load', () => loadNotes());
 ipcMain.handle('notes:save', (_e, data) => saveNotes(data));
+// 设置面板（快捷键这类界面偏好）复用窗口尺寸那份 settings.json，
+// 同一套 loadSettings/saveSettings，只是现在也开放给渲染进程读写。
+ipcMain.handle('settings:load', () => loadSettings());
+ipcMain.handle('settings:save', (_e, patch) => { saveSettings(patch); return true; });
 ipcMain.handle('glass:geometry', () => geometry());
 // 编辑器里的图片右键「复制图片」：渲染进程只有 data URL，写系统剪贴板
 // 得在主进程用 nativeImage 转一下，粘到微信/Word 等外部程序才认图片。

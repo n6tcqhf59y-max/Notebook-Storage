@@ -69,7 +69,16 @@
     transition: stroke .3s ease;
   }
   .ctl:hover { background: rgba(255,255,255,0.14); }
-  .controls.dark-ink .ctl:hover { background: rgba(0,0,0,0.12); }
+  .controls.dark-ink .ctl:hover, .controls-left.dark-ink .ctl:hover { background: rgba(0,0,0,0.12); }
+  /* 左上角设置按钮：跟 .controls 同一套墨色/hover 规则，只是挪到另一边，
+     所以单独给一个定位、复用 .ctl 本身的样式。 */
+  .controls-left {
+    position: fixed; z-index: 6; top: 8px; left: 16px;
+    display: flex; gap: 4px;
+    -webkit-app-region: no-drag;
+    --ink: rgba(255,255,255,0.92);
+    --ink-shadow: drop-shadow(0 1px 2px rgba(0,0,0,0.5)) drop-shadow(0 0 3px rgba(0,0,0,0.3));
+  }
   /* 关闭键 hover 一律画成实心红：不管壁纸什么样，白墨压在红上都最清楚。 */
   .ctl.close:hover { background: rgba(232,68,54,0.85); }
   .ctl.close:hover svg path { stroke: rgba(255,255,255,0.96); }
@@ -538,6 +547,18 @@
   }
   .editor img.note-img.full { max-width: none; max-height: none; cursor: zoom-out; }
 
+  /* Ctrl+1/2/3（或自定义组合键）套的三档标题，字号依次收窄。 */
+  .editor h1 { margin: 14px 0 8px; font-size: calc(24px * var(--fontScale)); font-weight: 800; line-height: 1.3; }
+  .editor h2 { margin: 12px 0 6px; font-size: calc(19px * var(--fontScale)); font-weight: 700; line-height: 1.35; }
+  .editor h3 { margin: 10px 0 5px; font-size: calc(16px * var(--fontScale)); font-weight: 700; line-height: 1.4; }
+
+  /* 右键菜单里「框选」「划横线」套上的两种行内样式。 */
+  .editor .txt-frame {
+    border: 1.5px solid rgba(127,209,185,0.55); border-radius: 5px;
+    padding: 0 4px; background: rgba(127,209,185,0.08);
+  }
+  .editor .txt-strike { text-decoration: line-through; text-decoration-thickness: 1.5px; text-decoration-color: rgba(255,138,128,0.85); }
+
   /* --- hover bubble: full title ------------------------------------------- */
   /* 这个气泡不是模块，走不了 uCards（它随时出现在任意位置，注册进 shader
      反而要每帧改矩形）。它糊的是画布上已经画好的背景，所以 backdrop-filter
@@ -574,12 +595,34 @@
   .ctx-item.danger { color: #e7451f; }
   .ctx-item.danger:hover { background: rgba(232, 68, 54, 0.16); }
   .ctx-sep { height: 1px; margin: 4px 6px; background: rgba(255,255,255,0.1); }
+
+  /* --- 设置弹窗 · 快捷键列表 -------------------------------------------------
+     复用新建文件夹那套 .pdlg 玻璃卡片外壳，只在里面加一份可录制的
+     组合键列表。 */
+  .kb-list { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+  .kb-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .kb-label { font-size: 12.5px; color: #dfe3ea; }
+  .kb-key {
+    min-width: 96px; box-sizing: border-box; padding: 6px 10px;
+    border-radius: 8px; text-align: center; cursor: pointer;
+    border: 1px solid rgba(255,255,255,0.16); background: rgba(0,0,0,0.28);
+    color: #eef1f6; font: 600 12px "Segoe UI", sans-serif;
+    transition: background .15s, border-color .15s, color .15s;
+  }
+  .kb-key:hover { background: rgba(255,255,255,0.1); }
+  .kb-key.recording { border-color: #7fd1b9; color: #7fd1b9; background: rgba(127,209,185,0.12); }
 </style>
 </head>
 <body>
   <canvas id="glass"></canvas>
 
   <div class="titlebar"></div>
+
+  <div class="controls-left" id="menuBtn">
+    <button class="ctl" id="btnSettings" title="设置 / 快捷键">
+      <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+  </div>
 
   <div class="controls" id="controls">
     <button class="ctl" id="btnMin" title="最小化">
@@ -636,6 +679,19 @@
       <div class="pdlg-actions">
         <button class="pdlg-btn" id="fdlgCancel">取消</button>
         <button class="pdlg-btn primary" id="fdlgOk">创建</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="pdlg" id="settingsDlg">
+    <div class="pdlg-card" style="width:min(420px, 84vw)">
+      <div class="pdlg-title">设置</div>
+      <div class="pdlg-sub">正文里的标题快捷键，点右边的按钮可以录制新组合键</div>
+      <div class="kb-list" id="kbList"></div>
+      <div class="pdlg-msg" id="kbMsg"></div>
+      <div class="pdlg-actions">
+        <button class="pdlg-btn" id="sdlgReset">恢复默认</button>
+        <button class="pdlg-btn primary" id="sdlgClose">完成</button>
       </div>
     </div>
   </div>

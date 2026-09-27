@@ -11,8 +11,19 @@
   const tipHead = document.getElementById('tipHead');
   const ctxMenu = document.getElementById('ctxMenu');
   const btnNewFolder = document.getElementById('btnNewFolder');
+  const btnSettings = document.getElementById('btnSettings');
 
-  const state = { notes: [], folders: [], selectedId: null };
+  // headingKeys 是"标题级别 -> 组合键字符串"，字符串格式跟 keyComboFromEvent
+  // 拼出来的一致（比如 "Ctrl+1"），这样存的和比对的是同一种写法，不用
+  // 另外维护一套解析。settings 在 boot 阶段从磁盘读出来后原地覆盖这份默认值。
+  const DEFAULT_HEADING_KEYS = { h1: 'Ctrl+1', h2: 'Ctrl+2', h3: 'Ctrl+3' };
+  const HEADING_LABELS = { h1: '最大标题', h2: '中等标题', h3: '小标题' };
+  const HEADING_TAGS = { h1: 'H1', h2: 'H2', h3: 'H3' };
+
+  const state = {
+    notes: [], folders: [], selectedId: null,
+    settings: { headingKeys: { ...DEFAULT_HEADING_KEYS } },
+  };
   let saveTimer = null;
   // 正在被拖动的文本 id——文件夹头、"未分类"分隔线在 dragover/drop 时读它。
   let draggingNoteId = null;
@@ -150,6 +161,19 @@
       addItem('删除', () => removeNote(id), true);
     } else if (type === 'image') {
       addItem('复制图片', () => copyImage(id));
+    } else if (type === 'text') {
+      // id 在这个分支是 { range, frameEl, strikeEl }：range 是右键那一刻的
+      // 选区快照（菜单本身会偷走一次 mousedown，靠它而不是靠实时 selection
+      // 才不会点到菜单项时选区已经被清掉）；frameEl/strikeEl 是光标底下
+      // 命中的已有框选/删除线元素，有就说明这里能"取消"。
+      const { range, frameEl, strikeEl } = id;
+      if (frameEl) addItem('取消框选', () => unwrapEl(frameEl));
+      if (strikeEl) addItem('取消划横线', () => unwrapEl(strikeEl));
+      if (range) {
+        if (frameEl || strikeEl) addSep();
+        addItem('框选', () => wrapRangeWith(range, 'txt-frame'));
+        addItem('划横线', () => wrapRangeWith(range, 'txt-strike'));
+      }
     } else if (type === 'folder') {
       addItem('在此新建文本', () => createNote(id));
       addItem('重命名…', () => openFolderDlg({ mode: 'rename', folderId: id }));
@@ -625,6 +649,115 @@
     else if (e.key === 'Enter' && document.activeElement !== cdlgCancel) { e.preventDefault(); closeConfirm(true); }
   });
 
+  // --- 设置弹窗 · 快捷键 -----------------------------------------------------
+  // 左上角三条横线点开的那个面板，目前只有一段内容：给三档标题录制组合键。
+  // 布局照抄新建文件夹那块 .pdlg 玻璃卡片，只是内容换成一份可点击录制的列表。
+  const settingsDlg = document.getElementById('settingsDlg');
+  const kbList = document.getElementById('kbList');
+  const kbMsg = document.getElementById('kbMsg');
+  const sdlgReset = document.getElementById('sdlgReset');
+  const sdlgClose = document.getElementById('sdlgClose');
+  // 正在等待下一次按键的标题级别；同一时刻只录一个，非空时全局标题快捷键
+  // 监听要让路，否则录制途中弹出来的按键会先把当前标题切了。
+  let recordingAction = null;
+
+  // 把一次 keydown 拼成跟存盘格式一致的字符串，比如 "Ctrl+Shift+1"。
+  // 顺序固定 Ctrl→Alt→Shift→键本身，这样同一个组合任何时候拼出来的
+  // 字符串都长一个样，能直接用 === 比对。
+  function keyComboFromEvent(e) {
+    const parts = [];
+    if (e.ctrlKey) parts.push('Ctrl');
+    if (e.altKey) parts.push('Alt');
+    if (e.shiftKey) parts.push('Shift');
+    let k = e.key;
+    if (k === ' ') k = 'Space';
+    else if (k.length === 1) k = k.toUpperCase();
+    parts.push(k);
+    return parts.join('+');
+  }
+
+  function saveHeadingKeys() {
+    window.settingsAPI.save({ headingKeys: state.settings.headingKeys }).catch((err) => {
+      console.error('保存快捷键失败', err);
+    });
+  }
+
+  function renderKbList() {
+    kbList.innerHTML = '';
+    for (const action of Object.keys(HEADING_LABELS)) {
+      const row = document.createElement('div');
+      row.className = 'kb-row';
+      const label = document.createElement('span');
+      label.className = 'kb-label';
+      label.textContent = HEADING_LABELS[action];
+      const btn = document.createElement('button');
+      btn.className = 'kb-key';
+      btn.textContent = state.settings.headingKeys[action] || '未设置';
+      btn.addEventListener('click', () => startRecording(action, btn));
+      row.appendChild(label);
+      row.appendChild(btn);
+      kbList.appendChild(row);
+    }
+  }
+
+  function startRecording(action, btnEl) {
+    if (recordingAction) return; // 一次只录一个，点别的键位按钮前得先完成或 Esc 取消这个
+    recordingAction = action;
+    kbMsg.textContent = '';
+    kbMsg.classList.remove('bad');
+    btnEl.classList.add('recording');
+    btnEl.textContent = '按下新组合键…';
+
+    const cleanup = () => {
+      document.removeEventListener('keydown', onKey, true);
+      recordingAction = null;
+    };
+    const onKey = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') { cleanup(); renderKbList(); return; }
+      // 光按下修饰键本身不算一次组合，等真正的主键按下再拼。
+      if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
+      const combo = keyComboFromEvent(e);
+      const conflictAction = Object.keys(state.settings.headingKeys)
+        .find((k) => k !== action && state.settings.headingKeys[k] === combo);
+      if (conflictAction) {
+        kbMsg.textContent = `「${combo}」已经是「${HEADING_LABELS[conflictAction]}」的快捷键，换一个组合`;
+        kbMsg.classList.add('bad');
+        return; // 保持录制态，可以直接按下一个组合再试
+      }
+      state.settings.headingKeys[action] = combo;
+      saveHeadingKeys();
+      cleanup();
+      renderKbList();
+    };
+    document.addEventListener('keydown', onKey, true);
+  }
+
+  function openSettingsDlg() {
+    kbMsg.textContent = '';
+    kbMsg.classList.remove('bad');
+    renderKbList();
+    settingsDlg.classList.add('show');
+  }
+  function closeSettingsDlg() {
+    settingsDlg.classList.remove('show');
+  }
+
+  btnSettings.addEventListener('click', openSettingsDlg);
+  sdlgClose.addEventListener('click', closeSettingsDlg);
+  sdlgReset.addEventListener('click', () => {
+    state.settings.headingKeys = { ...DEFAULT_HEADING_KEYS };
+    saveHeadingKeys();
+    kbMsg.textContent = '';
+    kbMsg.classList.remove('bad');
+    renderKbList();
+  });
+  settingsDlg.addEventListener('mousedown', (e) => { if (e.target === settingsDlg) closeSettingsDlg(); });
+  settingsDlg.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !recordingAction) { e.preventDefault(); closeSettingsDlg(); }
+  });
+
   async function deleteFolder(id) {
     const folder = state.folders.find((f) => f.id === id);
     if (!folder) return;
@@ -869,12 +1002,76 @@
     }
   });
 
-  // 图片右键 → 复制到系统剪贴板。这里的 id 参数直接传 <img> 元素本身。
+  // 正文里的右键菜单，按点到的东西现拼：图片给"复制图片"；已经框选/划了
+  // 横线的地方给"取消"；其余情况看当下有没有选中文字，有就给"框选"/"划横线"。
+  // 普通空白或没有选区就什么都不做，交回默认行为（Electron 本来也不会自己
+  // 弹系统菜单，所以等于什么都不出现）。
   editor.addEventListener('contextmenu', (e) => {
-    if (e.target.tagName !== 'IMG') return;
+    if (e.target.tagName === 'IMG') {
+      e.preventDefault();
+      e.stopPropagation();
+      showCtxMenu(e.clientX, e.clientY, 'image', e.target);
+      return;
+    }
+    const frameEl = e.target.closest('.txt-frame');
+    const strikeEl = e.target.closest('.txt-strike');
+    const sel = window.getSelection();
+    const hasSelection = !!(sel && sel.rangeCount > 0 && !sel.isCollapsed
+      && editor.contains(sel.anchorNode) && editor.contains(sel.focusNode));
+    if (!frameEl && !strikeEl && !hasSelection) return;
     e.preventDefault();
     e.stopPropagation();
-    showCtxMenu(e.clientX, e.clientY, 'image', e.target);
+    // 选区在右键这一刻就存成快照——菜单项本身的 mousedown 会把当前选区
+    // 清掉，等真正点击处理函数跑起来时 window.getSelection() 早就是空的了。
+    const range = hasSelection ? sel.getRangeAt(0).cloneRange() : null;
+    showCtxMenu(e.clientX, e.clientY, 'text', { range, frameEl, strikeEl });
+  });
+
+  // 框选/划横线都是往选区外面套一层 <span>。大多数选区能直接
+  // surroundContents；一旦选区横跨了元素边界（比如挑了半张图片外加一段
+  // 文字），它会抛异常，退化成"整段挖出来塞进 span 再放回去"的写法。
+  function wrapRangeWith(range, className) {
+    if (!range) return;
+    const span = document.createElement('span');
+    span.className = className;
+    try {
+      range.surroundContents(span);
+    } catch {
+      const frag = range.extractContents();
+      span.appendChild(frag);
+      range.insertNode(span);
+    }
+    handleEditorInput();
+  }
+
+  // 取消框选/取消划横线：把套着的 <span> 拆掉，孩子节点原地移出来。
+  function unwrapEl(el) {
+    if (!el || !el.parentNode) return;
+    const parent = el.parentNode;
+    while (el.firstChild) parent.insertBefore(el.firstChild, el);
+    parent.removeChild(el);
+    parent.normalize();
+    handleEditorInput();
+  }
+
+  // Ctrl+1/2/3（或设置面板里改过的组合键）套三档标题。只在正文本身有焦点时
+  // 生效——搜索框、标题输入框、录制组合键弹窗开着的时候都不该被这个劫持。
+  function applyHeading(action) {
+    const tag = HEADING_TAGS[action];
+    const current = (document.queryCommandValue('formatBlock') || '').replace(/[<>]/g, '').toUpperCase();
+    document.execCommand('formatBlock', false, current === tag ? 'P' : tag);
+    handleEditorInput();
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (recordingAction) return; // 设置面板正在录制新组合键，不能被同名的旧键抢先触发
+    if (document.activeElement !== editor) return;
+    const combo = keyComboFromEvent(e);
+    const action = Object.keys(state.settings.headingKeys)
+      .find((k) => state.settings.headingKeys[k] === combo);
+    if (!action) return;
+    e.preventDefault();
+    applyHeading(action);
   });
 
   async function copyImage(img) {
@@ -951,6 +1148,14 @@
   document.addEventListener('click', () => { ctxMenu.style.display = 'none'; });
 
   // --- boot -----------------------------------------------------------------
+
+  // 快捷键存的是界面偏好，不用跟着笔记数据抢那份 400ms 防抖，独立读一次
+  // 就够；读不到（还没存过、或者读失败）就留着上面已经填好的默认值。
+  window.settingsAPI.load().then((s) => {
+    if (s && s.headingKeys && typeof s.headingKeys === 'object') {
+      state.settings.headingKeys = { ...DEFAULT_HEADING_KEYS, ...s.headingKeys };
+    }
+  }).catch((err) => console.error('读取快捷键设置失败', err));
 
   window.notesAPI.load().then((data) => {
     state.notes = (data && data.notes) || [];

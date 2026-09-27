@@ -6,6 +6,11 @@ contextBridge.exposeInMainWorld('notesAPI', {
   copyImage: (dataUrl) => ipcRenderer.invoke('clip:writeImage', dataUrl),
 });
 
+contextBridge.exposeInMainWorld('settingsAPI', {
+  load: () => ipcRenderer.invoke('settings:load'),
+  save: (patch) => ipcRenderer.invoke('settings:save', patch),
+});
+
 contextBridge.exposeInMainWorld('glassAPI', {
   // 主进程截好一张桌面就推过来，附带这张图属于哪块屏、实际多大。
   onSnapshot: (fn) => ipcRenderer.on('glass:snapshot', (_e, snap) => fn(snap)),

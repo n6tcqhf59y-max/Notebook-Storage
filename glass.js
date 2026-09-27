@@ -325,26 +325,33 @@ void main() {
     light: { ink: 'rgba(255,255,255,0.92)', shadow: 'drop-shadow(0 1px 2px rgba(0,0,0,0.5)) drop-shadow(0 0 3px rgba(0,0,0,0.3))' },
     dark: { ink: 'rgba(16,18,24,0.90)', shadow: 'drop-shadow(0 1px 2px rgba(255,255,255,0.5)) drop-shadow(0 0 3px rgba(255,255,255,0.4))' },
   };
-  let ctlSm, ctlDark = false;
+  // 右上角的窗口按钮和左上角新加的设置按钮是同一类东西（光秃秃坐在
+  // 窗口边上，背后没有磨砂板），所以按同一套规则各自量各自的墨色——
+  // 状态按 id 分开存，两块的亮暗互不干扰。
+  const CTL_IDS = ['controls', 'menuBtn'];
+  const ctlState = {};
 
   function updateControlInk(d, dpr) {
-    const el = document.getElementById('controls');
-    if (!el) return;
-    const rc = el.getBoundingClientRect();
-    if (rc.width < 2 || rc.height < 2) return;
-    const L = avgLuma(d,
-      (geom.winPos[0] + rc.left * dpr) / texSize[0] * LUMA_W,
-      (geom.winPos[1] + rc.top * dpr) / texSize[1] * LUMA_H,
-      (geom.winPos[0] + rc.right * dpr) / texSize[0] * LUMA_W,
-      (geom.winPos[1] + rc.bottom * dpr) / texSize[1] * LUMA_H);
-    ctlSm = (ctlSm === undefined) ? L : ctlSm + (L - ctlSm) * SMOOTH;
-    const next = ctlDark ? ctlSm > CTL_OFF : ctlSm > CTL_ON;
-    if (next === ctlDark) return;
-    ctlDark = next;
-    const c = next ? CTL_INK.dark : CTL_INK.light;
-    el.classList.toggle('dark-ink', next);
-    el.style.setProperty('--ink', c.ink);
-    el.style.setProperty('--ink-shadow', c.shadow);
+    for (const id of CTL_IDS) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      const rc = el.getBoundingClientRect();
+      if (rc.width < 2 || rc.height < 2) continue;
+      const st = ctlState[id] || (ctlState[id] = { sm: undefined, dark: false });
+      const L = avgLuma(d,
+        (geom.winPos[0] + rc.left * dpr) / texSize[0] * LUMA_W,
+        (geom.winPos[1] + rc.top * dpr) / texSize[1] * LUMA_H,
+        (geom.winPos[0] + rc.right * dpr) / texSize[0] * LUMA_W,
+        (geom.winPos[1] + rc.bottom * dpr) / texSize[1] * LUMA_H);
+      st.sm = (st.sm === undefined) ? L : st.sm + (L - st.sm) * SMOOTH;
+      const next = st.dark ? st.sm > CTL_OFF : st.sm > CTL_ON;
+      if (next === st.dark) continue;
+      st.dark = next;
+      const c = next ? CTL_INK.dark : CTL_INK.light;
+      el.classList.toggle('dark-ink', next);
+      el.style.setProperty('--ink', c.ink);
+      el.style.setProperty('--ink-shadow', c.shadow);
+    }
   }
 
   function autoDarkenTick() {
