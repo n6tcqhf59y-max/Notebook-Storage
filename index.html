@@ -371,6 +371,7 @@
     -webkit-app-region: no-drag;
   }
   .pdlg.show { display: flex; animation: pdlgFade .16s ease both; }
+  .pdlg:focus { outline: none; }
   .pdlg.show .pdlg-card { animation: pdlgPop .22s cubic-bezier(.2,.9,.3,1.15) both; }
   @keyframes pdlgFade { from { opacity: 0; } to { opacity: 1; } }
   @keyframes pdlgPop { from { opacity: 0; transform: translateY(8px) scale(.97); } to { opacity: 1; transform: none; } }
@@ -552,12 +553,31 @@
   .editor h2 { margin: 12px 0 6px; font-size: calc(19px * var(--fontScale)); font-weight: 700; line-height: 1.35; }
   .editor h3 { margin: 10px 0 5px; font-size: calc(16px * var(--fontScale)); font-weight: 700; line-height: 1.4; }
 
-  /* 右键菜单里「框选」「划横线」套上的两种行内样式。 */
-  .editor .txt-frame {
-    border: 1.5px solid rgba(127,209,185,0.55); border-radius: 5px;
-    padding: 0 4px; background: rgba(127,209,185,0.08);
-  }
+  /* 右键菜单里「划横线」套上的行内样式。 */
   .editor .txt-strike { text-decoration: line-through; text-decoration-thickness: 1.5px; text-decoration-color: rgba(255,138,128,0.85); }
+
+  /* 右键「加勾选框」：选中的每一行拆成一个 .chk-item，方框在前、文字在后，
+     跟待办清单一个样子。方框是个 contenteditable=false 的 span 而不是真的
+     <input type=checkbox>——真 checkbox 在 contenteditable 区域里会抢
+     focus、破坏光标位置，套一层禁止编辑的壳子＋点击切 class 更可控。 */
+  .editor .chk-item { display: flex; align-items: flex-start; gap: 8px; margin: 4px 0; }
+  .editor .chk-box {
+    flex: none; width: 15px; height: 15px; margin-top: 3px;
+    border-radius: 4px; border: 1.5px solid rgba(255,255,255,0.4);
+    cursor: pointer; position: relative;
+    transition: background .15s, border-color .15s;
+  }
+  .editor .chk-box:hover { border-color: rgba(127,209,185,0.75); }
+  .editor .chk-item.checked .chk-box { background: #7fd1b9; border-color: #7fd1b9; }
+  .editor .chk-item.checked .chk-box::after {
+    content: ''; position: absolute; left: 4px; top: 1px; width: 3px; height: 7px;
+    border: solid #0b1a15; border-width: 0 2px 2px 0; transform: rotate(40deg);
+  }
+  .editor .chk-text { flex: 1; min-width: 0; }
+  .editor .chk-item.checked .chk-text {
+    text-decoration: line-through; text-decoration-color: rgba(255,255,255,0.4);
+    color: rgba(255,255,255,0.45);
+  }
 
   /* --- hover bubble: full title ------------------------------------------- */
   /* 这个气泡不是模块，走不了 uCards（它随时出现在任意位置，注册进 shader
@@ -611,6 +631,24 @@
   }
   .kb-key:hover { background: rgba(255,255,255,0.1); }
   .kb-key.recording { border-color: #7fd1b9; color: #7fd1b9; background: rgba(127,209,185,0.12); }
+
+  /* --- 设置弹窗 · 选项列表（第一页） ------------------------------------------- */
+  .stg-menu { display: flex; flex-direction: column; gap: 4px; margin-top: 14px; }
+  .stg-menu-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 12px; border-radius: 9px; cursor: pointer;
+    color: #e7eaf0; font-size: 13px; transition: background .15s;
+  }
+  .stg-menu-item:hover { background: rgba(255,255,255,0.08); }
+  .stg-menu-item .stg-chev { color: rgba(255,255,255,0.35); font-size: 14px; }
+  /* 第二页顶部：‹ 返回箭头 + 标题，同一行。 */
+  .stg-page-head { display: flex; align-items: center; gap: 6px; }
+  .stg-back {
+    border: 0; background: transparent; color: #dfe3ea; cursor: pointer;
+    font-size: 19px; line-height: 1; padding: 2px 7px; border-radius: 7px;
+    transition: background .15s;
+  }
+  .stg-back:hover { background: rgba(255,255,255,0.1); }
 </style>
 </head>
 <body>
@@ -683,15 +721,30 @@
     </div>
   </div>
 
-  <div class="pdlg" id="settingsDlg">
+  <div class="pdlg" id="settingsDlg" tabindex="-1">
     <div class="pdlg-card" style="width:min(420px, 84vw)">
-      <div class="pdlg-title">设置</div>
-      <div class="pdlg-sub">正文里的标题快捷键，点右边的按钮可以录制新组合键</div>
-      <div class="kb-list" id="kbList"></div>
-      <div class="pdlg-msg" id="kbMsg"></div>
-      <div class="pdlg-actions">
-        <button class="pdlg-btn" id="sdlgReset">恢复默认</button>
-        <button class="pdlg-btn primary" id="sdlgClose">完成</button>
+      <!-- 第一页：选项列表。以后新加的设置项都往这个列表里塞一行，
+           不再往这层加别的内容——具体设置各自开一页，靠 stgBack 返回。 -->
+      <div class="stg-page" id="stgPageMenu">
+        <div class="pdlg-title">设置</div>
+        <div class="stg-menu" id="stgMenu"></div>
+        <div class="pdlg-actions">
+          <button class="pdlg-btn" id="sdlgCloseMenu">关闭</button>
+        </div>
+      </div>
+      <!-- 第二页：快捷键设置，点列表里那一行才翻进来。 -->
+      <div class="stg-page" id="stgPageKb" style="display:none">
+        <div class="stg-page-head">
+          <button class="stg-back" id="stgBack" title="返回">‹</button>
+          <div class="pdlg-title">快捷键设置</div>
+        </div>
+        <div class="pdlg-sub">正文里的标题快捷键，点右边的按钮可以录制新组合键</div>
+        <div class="kb-list" id="kbList"></div>
+        <div class="pdlg-msg" id="kbMsg"></div>
+        <div class="pdlg-actions">
+          <button class="pdlg-btn" id="sdlgReset">恢复默认</button>
+          <button class="pdlg-btn primary" id="sdlgClose">完成</button>
+        </div>
       </div>
     </div>
   </div>

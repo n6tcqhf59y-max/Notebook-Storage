@@ -162,16 +162,16 @@
     } else if (type === 'image') {
       addItem('复制图片', () => copyImage(id));
     } else if (type === 'text') {
-      // id 在这个分支是 { range, frameEl, strikeEl }：range 是右键那一刻的
+      // id 在这个分支是 { range, chkEl, strikeEl }：range 是右键那一刻的
       // 选区快照（菜单本身会偷走一次 mousedown，靠它而不是靠实时 selection
-      // 才不会点到菜单项时选区已经被清掉）；frameEl/strikeEl 是光标底下
-      // 命中的已有框选/删除线元素，有就说明这里能"取消"。
-      const { range, frameEl, strikeEl } = id;
-      if (frameEl) addItem('取消框选', () => unwrapEl(frameEl));
+      // 才不会点到菜单项时选区已经被清掉）；chkEl/strikeEl 是光标底下命中
+      // 的已有勾选项/删除线元素，有就说明这里能"取消"。
+      const { range, chkEl, strikeEl } = id;
+      if (chkEl) addItem('取消勾选框', () => unwrapChecklistItem(chkEl));
       if (strikeEl) addItem('取消划横线', () => unwrapEl(strikeEl));
       if (range) {
-        if (frameEl || strikeEl) addSep();
-        addItem('框选', () => wrapRangeWith(range, 'txt-frame'));
+        if (chkEl || strikeEl) addSep();
+        addItem('加勾选框', () => addChecklist(range));
         addItem('划横线', () => wrapRangeWith(range, 'txt-strike'));
       }
     } else if (type === 'folder') {
@@ -649,14 +649,58 @@
     else if (e.key === 'Enter' && document.activeElement !== cdlgCancel) { e.preventDefault(); closeConfirm(true); }
   });
 
-  // --- 设置弹窗 · 快捷键 -----------------------------------------------------
-  // 左上角三条横线点开的那个面板，目前只有一段内容：给三档标题录制组合键。
-  // 布局照抄新建文件夹那块 .pdlg 玻璃卡片，只是内容换成一份可点击录制的列表。
+  // --- 设置弹窗 -----------------------------------------------------------
+  // 左上角三条横线点开的是一个两页的玻璃卡片：第一页是选项列表（以后加的
+  // 设置项都往 SETTINGS_MENU 里追加一行），点进某一项才翻到它自己的第二页。
+  // 目前只有"快捷键设置"一项。
   const settingsDlg = document.getElementById('settingsDlg');
+  const stgPageMenu = document.getElementById('stgPageMenu');
+  const stgPageKb = document.getElementById('stgPageKb');
+  const stgMenu = document.getElementById('stgMenu');
+  const stgBack = document.getElementById('stgBack');
+  const sdlgCloseMenu = document.getElementById('sdlgCloseMenu');
   const kbList = document.getElementById('kbList');
   const kbMsg = document.getElementById('kbMsg');
   const sdlgReset = document.getElementById('sdlgReset');
   const sdlgClose = document.getElementById('sdlgClose');
+
+  function openKbPage() {
+    kbMsg.textContent = '';
+    kbMsg.classList.remove('bad');
+    renderKbList();
+    showSettingsPage(stgPageKb);
+  }
+
+  // 选项列表数据：label 是显示文字，onOpen 是点进去之后要做的事（通常就是
+  // 翻到自己的第二页）。新功能要加设置项时，往这个数组末尾追加一条就行，
+  // 不用碰别的代码。
+  const SETTINGS_MENU = [
+    { label: '快捷键设置', onOpen: openKbPage },
+  ];
+
+  function renderStgMenu() {
+    stgMenu.innerHTML = '';
+    for (const item of SETTINGS_MENU) {
+      const row = document.createElement('div');
+      row.className = 'stg-menu-item';
+      const label = document.createElement('span');
+      label.textContent = item.label;
+      const chev = document.createElement('span');
+      chev.className = 'stg-chev';
+      chev.textContent = '›';
+      row.appendChild(label);
+      row.appendChild(chev);
+      row.addEventListener('click', item.onOpen);
+      stgMenu.appendChild(row);
+    }
+  }
+
+  // 两页共用同一个弹窗，谁在显示只看 display——弹窗本身的开关是 settingsDlg
+  // 的 .show 类，跟这个是两回事。
+  function showSettingsPage(page) {
+    stgPageMenu.style.display = page === stgPageMenu ? 'block' : 'none';
+    stgPageKb.style.display = page === stgPageKb ? 'block' : 'none';
+  }
   // 正在等待下一次按键的标题级别；同一时刻只录一个，非空时全局标题快捷键
   // 监听要让路，否则录制途中弹出来的按键会先把当前标题切了。
   let recordingAction = null;
@@ -735,17 +779,21 @@
   }
 
   function openSettingsDlg() {
-    kbMsg.textContent = '';
-    kbMsg.classList.remove('bad');
-    renderKbList();
+    renderStgMenu();
+    showSettingsPage(stgPageMenu); // 每次点三条横线都从选项列表这一页开始，不记上次翻到哪
     settingsDlg.classList.add('show');
+    // 焦点从三条横线按钮挪进弹窗自己身上——弹窗的 Esc 监听挂在 settingsDlg
+    // 这个元素上，焦点不在它或它的子孙里的话键盘事件根本冒不到这儿。
+    settingsDlg.focus({ preventScroll: true });
   }
   function closeSettingsDlg() {
     settingsDlg.classList.remove('show');
   }
 
   btnSettings.addEventListener('click', openSettingsDlg);
+  sdlgCloseMenu.addEventListener('click', closeSettingsDlg);
   sdlgClose.addEventListener('click', closeSettingsDlg);
+  stgBack.addEventListener('click', () => showSettingsPage(stgPageMenu));
   sdlgReset.addEventListener('click', () => {
     state.settings.headingKeys = { ...DEFAULT_HEADING_KEYS };
     saveHeadingKeys();
@@ -755,7 +803,12 @@
   });
   settingsDlg.addEventListener('mousedown', (e) => { if (e.target === settingsDlg) closeSettingsDlg(); });
   settingsDlg.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !recordingAction) { e.preventDefault(); closeSettingsDlg(); }
+    if (e.key !== 'Escape' || recordingAction) return;
+    e.preventDefault();
+    // 在快捷键这层按 Esc 先退回选项列表，退到头了再按一次才真正关掉弹窗，
+    // 跟点 ‹ 返回箭头是同一件事。
+    if (stgPageKb.style.display !== 'none') showSettingsPage(stgPageMenu);
+    else closeSettingsDlg();
   });
 
   async function deleteFolder(id) {
@@ -1002,10 +1055,10 @@
     }
   });
 
-  // 正文里的右键菜单，按点到的东西现拼：图片给"复制图片"；已经框选/划了
-  // 横线的地方给"取消"；其余情况看当下有没有选中文字，有就给"框选"/"划横线"。
-  // 普通空白或没有选区就什么都不做，交回默认行为（Electron 本来也不会自己
-  // 弹系统菜单，所以等于什么都不出现）。
+  // 正文里的右键菜单，按点到的东西现拼：图片给"复制图片"；已经是勾选项/划了
+  // 横线的地方给"取消"；其余情况看当下有没有选中文字，有就给"加勾选框"/
+  // "划横线"。普通空白或没有选区就什么都不做，交回默认行为（Electron 本来
+  // 也不会自己弹系统菜单，所以等于什么都不出现）。
   editor.addEventListener('contextmenu', (e) => {
     if (e.target.tagName === 'IMG') {
       e.preventDefault();
@@ -1013,23 +1066,23 @@
       showCtxMenu(e.clientX, e.clientY, 'image', e.target);
       return;
     }
-    const frameEl = e.target.closest('.txt-frame');
+    const chkEl = e.target.closest('.chk-item');
     const strikeEl = e.target.closest('.txt-strike');
     const sel = window.getSelection();
     const hasSelection = !!(sel && sel.rangeCount > 0 && !sel.isCollapsed
       && editor.contains(sel.anchorNode) && editor.contains(sel.focusNode));
-    if (!frameEl && !strikeEl && !hasSelection) return;
+    if (!chkEl && !strikeEl && !hasSelection) return;
     e.preventDefault();
     e.stopPropagation();
     // 选区在右键这一刻就存成快照——菜单项本身的 mousedown 会把当前选区
     // 清掉，等真正点击处理函数跑起来时 window.getSelection() 早就是空的了。
     const range = hasSelection ? sel.getRangeAt(0).cloneRange() : null;
-    showCtxMenu(e.clientX, e.clientY, 'text', { range, frameEl, strikeEl });
+    showCtxMenu(e.clientX, e.clientY, 'text', { range, chkEl, strikeEl });
   });
 
-  // 框选/划横线都是往选区外面套一层 <span>。大多数选区能直接
-  // surroundContents；一旦选区横跨了元素边界（比如挑了半张图片外加一段
-  // 文字），它会抛异常，退化成"整段挖出来塞进 span 再放回去"的写法。
+  // 划横线是往选区外面套一层 <span>。大多数选区能直接 surroundContents；
+  // 一旦选区横跨了元素边界（比如挑了半张图片外加一段文字），它会抛异常，
+  // 退化成"整段挖出来塞进 span 再放回去"的写法。
   function wrapRangeWith(range, className) {
     if (!range) return;
     const span = document.createElement('span');
@@ -1044,7 +1097,7 @@
     handleEditorInput();
   }
 
-  // 取消框选/取消划横线：把套着的 <span> 拆掉，孩子节点原地移出来。
+  // 取消划横线：把套着的 <span> 拆掉，孩子节点原地移出来。
   function unwrapEl(el) {
     if (!el || !el.parentNode) return;
     const parent = el.parentNode;
@@ -1053,6 +1106,89 @@
     parent.normalize();
     handleEditorInput();
   }
+
+  // --- 加勾选框：选区按行拆开，每一行套成一个可以打勾的清单项 -----------------
+  // 选中好几行文字右键"加勾选框"，是每一行各自变成一个独立的勾选项（不是
+  // 整段共用一个框）——跟待办清单的心智模型一致，可以逐条打勾。
+
+  const CHK_BLOCK_TAGS = new Set(['DIV', 'P', 'H1', 'H2', 'H3', 'LI']);
+
+  // 把一段 DocumentFragment 按"行"拆开：<br> 和块级元素（<div>/<p>/标题…）
+  // 都是行的分界，块级元素本身就是完整的一行（把它的孩子搬出来揭掉外壳），
+  // 纯行内内容（文字、图片、已有的 span）攒在一起算一行。
+  function splitFragmentIntoLines(frag) {
+    const lines = [];
+    let current = document.createDocumentFragment();
+    const flush = () => {
+      if (current.childNodes.length) { lines.push(current); current = document.createDocumentFragment(); }
+    };
+    for (const node of Array.from(frag.childNodes)) {
+      if (node.nodeType === 1 && node.tagName === 'BR') {
+        flush();
+      } else if (node.nodeType === 1 && CHK_BLOCK_TAGS.has(node.tagName)) {
+        flush();
+        const inner = document.createDocumentFragment();
+        while (node.firstChild) inner.appendChild(node.firstChild);
+        lines.push(inner);
+      } else {
+        current.appendChild(node);
+      }
+    }
+    flush();
+    // 选区两端常常带一段空白（比如从行首拖到行尾会多带一个分界的 <br>），
+    // 这种空行不该单独变成一个勾选框。
+    return lines.filter((l) => l.textContent.trim() !== '' || l.querySelector('img'));
+  }
+
+  function buildChecklistFragment(lines) {
+    const out = document.createDocumentFragment();
+    for (const line of lines) {
+      const item = document.createElement('div');
+      item.className = 'chk-item';
+      const box = document.createElement('span');
+      box.className = 'chk-box';
+      box.contentEditable = 'false';
+      const text = document.createElement('span');
+      text.className = 'chk-text';
+      text.appendChild(line);
+      item.appendChild(box);
+      item.appendChild(text);
+      out.appendChild(item);
+    }
+    return out;
+  }
+
+  function addChecklist(range) {
+    if (!range) return;
+    const frag = range.extractContents();
+    const lines = splitFragmentIntoLines(frag);
+    if (!lines.length) return; // 选的全是空白，不无中生有出一个空勾选框
+    range.insertNode(buildChecklistFragment(lines));
+    handleEditorInput();
+  }
+
+  // 取消勾选框：这一条清单项拆回一个不带方框的普通 <div>，保持它原来
+  // 独占一行的样子，不会跟上下文混成一整段。
+  function unwrapChecklistItem(item) {
+    if (!item || !item.parentNode) return;
+    const text = item.querySelector('.chk-text');
+    const div = document.createElement('div');
+    if (text) while (text.firstChild) div.appendChild(text.firstChild);
+    item.replaceWith(div);
+    handleEditorInput();
+  }
+
+  // 点方框本身＝打勾/取消打勾，跟右键菜单是两件事：右键管"变成/变回勾选项"，
+  // 左键点方框管"勾还是不勾"。
+  editor.addEventListener('click', (e) => {
+    const box = e.target.closest('.chk-box');
+    if (!box) return;
+    e.preventDefault();
+    const item = box.closest('.chk-item');
+    if (!item) return;
+    item.classList.toggle('checked');
+    handleEditorInput();
+  });
 
   // Ctrl+1/2/3（或设置面板里改过的组合键）套三档标题。只在正文本身有焦点时
   // 生效——搜索框、标题输入框、录制组合键弹窗开着的时候都不该被这个劫持。
