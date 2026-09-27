@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, screen, desktopCapturer, clipboard, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, desktopCapturer, clipboard, nativeImage, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const fsSync = require('fs');
@@ -237,6 +237,7 @@ let lastSnap = { displayId: null, texW: 0, texH: 0 };
 let snapshotInFlight = null;
 let snapLastAt = 0;
 let snapThrottleTimer = null;
+let snapLastHash = '';
 
 function currentDisplay() {
   if (!win || win.isDestroyed()) return screen.getPrimaryDisplay();
@@ -312,6 +313,12 @@ function requestSnapshot(reason) {
 
   snapshotInFlight = doCapture().then((snap) => {
     snapLastAt = Date.now();
+    // 心跳多数时候拍到的是没变的桌面。JPEG 编码是确定的，哈希相同就是像素
+    // 相同——省掉一整屏的 IPC、解码和纹理上传。只有心跳走这条捷径：其它触发
+    // 可能紧跟在渲染层重载之后（纹理已丢），必须每次都送到。
+    const hash = snap ? require('crypto').createHash('sha1').update(snap.dataURL).digest('hex') : '';
+    if (snap && reason.startsWith('heartbeat') && hash === snapLastHash) return;
+    if (snap) snapLastHash = hash;
     if (snap && win && !win.isDestroyed()) {
       lastSnap = { displayId: snap.displayId, texW: snap.texW, texH: snap.texH };
       win.webContents.send('glass:snapshot', snap);
@@ -378,6 +385,130 @@ function watchForeground() {
   }, 500);
 }
 
+// --- 身后窗口指纹 -----------------------------------------------------------
+// 上面的前台轮询在「我们自己就是前台」时整个不管事——而那恰恰是用户盯着玻璃
+// 看的时候。背后的窗口自己开/关/挪/缩放、换文档换标签页，玻璃都停在旧画面上，
+// 只能点一下桌面再点回来才刷新。
+//
+// 这里从自己的 hwnd 沿 z 序往下走（GetWindow(GW_HWNDNEXT)，没有回调，全扫一遍
+// 实测 0.19ms），给每个可见、没被 cloak、跟我们重叠的窗口记 hwnd+矩形（几何）
+// 和标题（内容的替身：浏览器换标签、编辑器换文件、Excel 换表都会改标题）。
+// 读的全是 Win32 状态，不截图。变化要稳定两次轮询才算，拖动/动画途中不触发。
+// 几何变了立刻刷；只改标题的限 BW_TITLE_MIN_MS 一次（有的程序标题一直在跳），
+// 限流期内挂起、不丢。移植自 Claude Code 外壳的 wireBehindWatch。
+const BW_POLL_MS = 500;
+const BW_TITLE_MIN_MS = 10000;
+const BW_MAX_WINDOWS = 40;
+let bw = null;
+try {
+  const koffi = require('koffi');
+  const u = koffi.load('user32.dll');
+  const dwm = koffi.load('dwmapi.dll');
+  koffi.struct('BWRECT', { left: 'long', top: 'long', right: 'long', bottom: 'long' });
+  bw = {
+    getWindow: u.func('uint64_t __stdcall GetWindow(uint64_t hwnd, uint32_t uCmd)'),
+    isVisible: u.func('bool __stdcall IsWindowVisible(uint64_t hwnd)'),
+    isIconic: u.func('bool __stdcall IsIconic(uint64_t hwnd)'),
+    rect: u.func('bool __stdcall GetWindowRect(uint64_t hwnd, _Out_ BWRECT *r)'),
+    text: u.func('int __stdcall GetWindowTextW(uint64_t hwnd, _Out_ uint16_t *buf, int n)'),
+    cloaked: dwm.func('int __stdcall DwmGetWindowAttribute(uint64_t hwnd, uint32_t attr, _Out_ uint32_t *v, uint32_t cb)'),
+  };
+} catch (err) {
+  logError('koffi:behind', err);
+}
+
+function selfHwnd() {
+  const b = win.getNativeWindowHandle();
+  return b.length >= 8 ? b.readBigUInt64LE(0) : BigInt(b.readUInt32LE(0));
+}
+
+function watchBehind() {
+  if (!bw) return;
+  const GW_HWNDNEXT = 2;
+  const DWMWA_CLOAKED = 14;
+  const buf = new Uint16Array(160);
+
+  const scan = () => {
+    const own = selfHwnd();
+    const ours = {};
+    if (!bw.rect(own, ours)) return null;
+    const ownSet = new Set(BrowserWindow.getAllWindows().map((w) => {
+      try { const b = w.getNativeWindowHandle(); return String(b.length >= 8 ? b.readBigUInt64LE(0) : b.readUInt32LE(0)); } catch { return ''; }
+    }));
+    const geo = [];
+    const titles = [];
+    let h = bw.getWindow(own, GW_HWNDNEXT);
+    let guard = 0;
+    while (h && guard++ < 3000 && geo.length < BW_MAX_WINDOWS) {
+      if (!ownSet.has(String(h)) && bw.isVisible(h) && !bw.isIconic(h)) {
+        const c = [0];
+        if (!(bw.cloaked(h, DWMWA_CLOAKED, c, 4) === 0 && c[0])) {
+          const r = {};
+          if (bw.rect(h, r) && r.right > r.left && r.bottom > r.top
+              && r.left < ours.right && r.right > ours.left && r.top < ours.bottom && r.bottom > ours.top) {
+            geo.push(h + ':' + r.left + ',' + r.top + ',' + r.right + ',' + r.bottom);
+            const n = bw.text(h, buf, buf.length);
+            titles.push(n > 0 ? String.fromCharCode.apply(null, buf.subarray(0, n)) : '');
+          }
+        }
+      }
+      h = bw.getWindow(h, GW_HWNDNEXT);
+    }
+    return { geo: geo.join('|'), title: titles.join('\u0001') };
+  };
+
+  let seenKey = null;
+  let stable = 0;
+  let baseGeo = null;
+  let baseTitle = null;
+  let titlePending = false;
+  let lastTitleFire = 0;
+
+  setInterval(() => {
+    if (!win || win.isDestroyed() || remoteMode || !win.isVisible() || win.isMinimized()) { baseGeo = null; return; }
+    let s;
+    try { s = scan(); } catch (err) { logError('watchBehind', err); return; }
+    if (!s) return;
+    // 第一眼（以及隐藏/远程一段时间回来后）只记基准，不刷新：
+    // 那时候就已经过期的画面归焦点 / 首帧那几条路管。
+    if (baseGeo === null) { baseGeo = s.geo; baseTitle = s.title; seenKey = s.geo + '#' + s.title; return; }
+    const key = s.geo + '#' + s.title;
+    if (key !== seenKey) { seenKey = key; stable = 0; return; }
+    if (++stable < 2) return;
+    if (s.geo !== baseGeo) {
+      baseGeo = s.geo; baseTitle = s.title; titlePending = false;
+      requestSnapshot('behind-change');
+      return;
+    }
+    if (s.title !== baseTitle) { baseTitle = s.title; titlePending = true; }
+    if (titlePending && Date.now() - lastTitleFire >= BW_TITLE_MIN_MS) {
+      titlePending = false;
+      lastTitleFire = Date.now();
+      requestSnapshot('behind-title');
+    }
+  }, BW_POLL_MS);
+}
+
+// --- 空闲心跳 ---------------------------------------------------------------
+// 上面两条都看不见「像素在变」（视频、网页滚动、聊天窗口来消息），只有截图
+// 看得见，而每次截图都要付一段「用户自己截屏拍不到我们」的窗口期。所以只在
+// 用户短暂空闲（HB_IDLE_MIN_S 秒没碰键鼠）时慢慢补一张：截屏前必然有按键，
+// 空闲门控基本撞不上。长时间空闲（多半人走了/屏灭了）就停。画面没变的心跳
+// 不发给渲染层（见 requestSnapshot 里的哈希比对）。
+const HB_INTERVAL_MS = 30000;
+const HB_IDLE_MIN_S = 2;
+const HB_IDLE_MAX_S = 300;
+function watchHeartbeat() {
+  setInterval(() => {
+    if (!win || win.isDestroyed() || remoteMode || !win.isVisible() || win.isMinimized()) return;
+    if (snapshotInFlight || Date.now() - snapLastAt < HB_INTERVAL_MS) return;
+    let idle = 0;
+    try { idle = powerMonitor.getSystemIdleTime(); } catch {}
+    if (idle < HB_IDLE_MIN_S || idle > HB_IDLE_MAX_S) return;
+    requestSnapshot('heartbeat');
+  }, 2000);
+}
+
 // 远程会话可能是中途接上的（本地开着，人在外面用远程连进来），
 // 所以不能只在启动时判断一次。这个调用很便宜，半分钟一次没有负担。
 function watchRemote() {
@@ -410,6 +541,14 @@ function createWindow() {
     height: saved ? saved.height : 720,
     x: saved ? saved.x : undefined,
     y: saved ? saved.y : undefined,
+    // 记住的矩形如果落在跟主屏缩放比例不同的副屏上（本机就是主屏1x、副屏
+    // 1.25x），Windows 会先按主屏DPI把构造函数传入的width/height转一遍，
+    // 等窗口真正落到目标屏、DPI上下文确定后又按目标屏缩放比例再纠正一次，
+    // 两次换算叠加就让窗口比记住的尺寸大了一圈——而且每次关闭都会把这个
+    // 走样后的尺寸当成"用户当前尺寸"存回去，越开越大。
+    // 先隐藏创建，等 ready-to-show（DPI上下文已经落定）后把矩形原样摆一遍
+    // 再显示，就不会吃到这次二次换算。
+    show: !saved,
     minWidth: 640,
     minHeight: 420,
     // 任务栏和 Alt+Tab 里显示的就是它。用 .ico 而不是 .png：appicon.png 是
@@ -433,6 +572,14 @@ function createWindow() {
     },
   });
   win.loadFile('index.html');
+
+  if (saved) {
+    win.once('ready-to-show', () => {
+      if (!win || win.isDestroyed()) return;
+      win.setBounds(saved);
+      win.show();
+    });
+  }
 
   // 打包后没有菜单栏，Electron 默认菜单带的 F12/Ctrl+Shift+I 快捷键也就没了
   // 挂载的地方——直接在 webContents 上劫持按键，不依赖菜单也能开发者工具。
@@ -546,6 +693,8 @@ app.whenReady().then(() => {
   createWindow();
   watchDisplays();
   watchForeground();
+  watchBehind();
+  watchHeartbeat();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

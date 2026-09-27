@@ -44,6 +44,24 @@
   .titlebar {
     flex: none; height: 38px;
     -webkit-app-region: drag;
+    position: relative;
+  }
+  /* 标题字体：辰宇落雁体 Thin（SIL OFL）。fonts/ 里的文件是用 pyftsubset
+     裁过的，只含「筆記收納」四个字——改标题文字必须拿原字体重新裁，
+     否则新字会退回到后备字体。用繁体是因为这款字没有简体的笔/记/纳
+     （连讠、纟偏旁都没有）。 */
+  @font-face {
+    font-family: "ChenYuluoyan Title";
+    src: url("fonts/ChenYuluoyan-Thin-title.woff2") format("woff2");
+  }
+  /* 标题文字：绝对定位居中，不占布局空间，也不影响拖拽区判定。 */
+  .titlebar-text {
+    position: absolute; left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+    font-family: "ChenYuluoyan Title", "楷体", "KaiTi", serif;
+    font-size: 28px; font-weight: 400; letter-spacing: 3px;
+    color: #fff; white-space: nowrap; pointer-events: none;
+    filter: drop-shadow(0 1px 2px rgba(0,0,0,0.5)) drop-shadow(0 0 3px rgba(0,0,0,0.3));
   }
 
   /* --- 窗口按钮 ------------------------------------------------------------ */
@@ -683,7 +701,7 @@
 <body>
   <canvas id="glass"></canvas>
 
-  <div class="titlebar"></div>
+  <div class="titlebar"><span class="titlebar-text">筆記收納</span></div>
 
   <div class="controls-left" id="menuBtn">
     <button class="ctl" id="btnSettings" title="设置 / 快捷键">

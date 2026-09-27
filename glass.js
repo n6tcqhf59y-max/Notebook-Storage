@@ -28,16 +28,18 @@
 
   // --- 参数 ---------------------------------------------------------------
   // 单位是 CSS 像素，上传前统一乘 dpr 换成物理像素。
-  // 整窗玻璃：照抄 ClaudeZy 的 S。**刻意 blur 0 / tint 0** —— 这层只负责
-  // 折射（边缘弯曲、色散、镜面高光），背景本身保持像素级清晰。
-  // 磨砂是模块自己的事，见文件末尾的 autoDarken 和 CSS 里的 backdrop-filter。
+  // 整窗玻璃：照抄 ClaudeZy 的 S。**刻意 blur 0** —— 这层只负责折射
+  // （边缘弯曲、色散、镜面高光），背景本身保持像素级清晰、不做模糊。
+  // tint 给了一点深灰底色，纯粹是为了跟 Dock 的全透明背景区分开——
+  // 不然两个窗口叠在一起用户分不清哪个是哪个。磨砂是模块自己的事，
+  // 见文件末尾的 autoDarken 和 CSS 里的 backdrop-filter。
   const WIN = {
     radius: 14,
     thick: 40,
     refract: 85,
     ca: 0.35,
     blur: 0,
-    tint: 0,
+    tint: 0.62,
     inset: 0,
   };
   // shader 的"卡片玻璃"能力保留着（uCardCount 为 0 时不产生任何开销），
@@ -174,7 +176,8 @@ void main() {
   col.g = bgBlur(frag + off,               blur).g;
   col.b = bgBlur(frag + off * (1.0 - uCA), blur).b;
 
-  col = mix(col, vec3(0.0), clamp(tint, 0.0, 1.0));
+  // 混向深灰而不是纯黑：纯黑在浅色背景上会读成一块阴影，深灰才像"蒙了层烟灰玻璃"。
+  col = mix(col, vec3(0.063, 0.071, 0.098), clamp(tint, 0.0, 1.0));
 
   // 边缘的镜面高光：法线从平面翘起，正对光源的那一圈就亮起来。
   vec3 L = normalize(vec3(-0.45, 0.75, 0.62));

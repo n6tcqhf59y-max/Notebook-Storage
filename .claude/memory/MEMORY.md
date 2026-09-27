@@ -1,9 +1,10 @@
 - [Gitee push shorthand](gitee-push-shorthand.md) — "git一下/推送"=commit+push到Gitee，凭据已存无需再输入，仓库 main 分支
 - [VBS 启动脚本隐藏窗口坑](vbs-launcher-hidden-window-bug.md) — windowStyle 必须传1不能传0，否则Electron主窗口永不显示
 - [透明窗口不能破坏DPI缩放](transparent-window-must-keep-dpi-scaling.md) — ★用 titleBarStyle:'hidden' 而非 frame:false，禁止手写像素窗管；本机 1x+2x 混合DPI，按主屏算缩放必歪
-- [ClaudeZy 玻璃效果实现](claudezy-glass-implementation.md) — ★源码在 C:\projects-claude\dock（现名Dock）；整窗=shader折射且blur为0，模块=CSS磨砂+autoDarken，禁止拿shader卡片做模块
+- [ClaudeZy 玻璃效果实现](claudezy-glass-implementation.md) — ★源码在 C:\projects-claude\claude code（现名 Claude Code，曾名 Dock）；整窗=shader折射且blur为0，模块=CSS磨砂+autoDarken，禁止拿shader卡片做模块
 - [透明窗口下 backdrop-filter 空转](backdrop-filter-noop-on-transparent-window.md) — ★桌面不在合成树里，磨砂必须先自己截屏画进页面；排除自身只能用 WDA_EXCLUDEFROMCAPTURE
-- [Dock 侧栏参照](dock-sidebar-reference.md) — ★"学Dock"=C:\projects-claude\dock\index.html（只读）；项目玻璃块/对话细线行/新建弹窗的行号
+- [Dock 侧栏参照](dock-sidebar-reference.md) — ★"学Dock"=C:\projects-claude\claude code\index.html（只读，Dock 已改名 Claude Code）；项目玻璃块/对话细线行/新建弹窗的行号
 - [合成鼠标测不了窗口拖动](synthetic-mouse-cannot-test-window-drag.md) — ★mouse_event/CDP 驱动不了 Chromium 拖窗，得到的 FAIL 是假的，别据此改代码；先跑对照组
 - [截图拍不到自排除窗口](screenshot-cannot-capture-excluded-window.md) — ★WDA_EXCLUDEFROMCAPTURE 窗口截图只会拍到背后桌面，验证UI改动靠用户肉眼看，别浪费时间截图
+- [标题文字字体](title-fonts.md) — ★jot「筆記收納」/Nook「文件管理器」=辰宇落雁体Thin（缺简体笔记纳故用繁体；裁剪woff2，改字要重裁），Claude Code(原Dock)=Pristina
 - [新功能默认要带动效](ui-features-need-motion.md) — ★做新交互/折叠展开默认加过渡，参照ClaudeZy的dragging/splitting双状态+文字瞬隐慢淡手法

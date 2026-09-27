@@ -29,7 +29,8 @@
       "package.json",
       "appicon.ico",
       "appicon.png",
-      "tray-*.png"
+      "tray-*.png",
+      "fonts/**"
     ],
     "win": {
       "target": "nsis",

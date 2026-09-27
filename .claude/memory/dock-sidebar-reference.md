@@ -1,11 +1,11 @@
 ---
 name: dock-sidebar-reference
-description: 用户说「学 Dock 那样」时的参照源——Dock 源码在 C:\projects-claude\dock（只读），侧栏项目/对话行、新建弹窗的样式和动画位置
+description: 用户说「学 Dock 那样」时的参照源——Dock（2026-09-27 改名 Claude Code）源码在 C:\projects-claude\claude code（只读），侧栏项目/对话行、新建弹窗的样式和动画位置
 metadata:
   type: reference
 ---
 
-用户说「学 dock 那个软件」= 跑着 Claude Code 的那个桌面外壳（前身 ClaudeZy，见 [[claudezy-glass-implementation]]）。源码：`C:\projects-claude\dock\index.html`（单文件，1.4 万行）。**只读参考，不改它，也绝不结束它的进程**——当前对话就跑在它里面。
+用户说「学 dock 那个软件」= 跑着 Claude Code 的那个桌面外壳（前身 ClaudeZy，见 [[claudezy-glass-implementation]]）。源码：`C:\projects-claude\claude code\index.html`（2026-09-27 起，原 `C:\projects-claude\dock`）（单文件，1.4 万行）。**只读参考，不改它，也绝不结束它的进程**——当前对话就跑在它里面。
 
 侧栏参照位置（2026-09-15 核对）：
 

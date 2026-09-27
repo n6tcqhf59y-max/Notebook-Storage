@@ -297,12 +297,12 @@
       return;
     }
 
-    // 收纳区块整个摆在列表最前面（常驻区之前）——照抄 ClaudeZy Dock 里
-    // "溢出项收在顶部一个 ••• 里，点开往下铺"的位置，而不是缀在常驻区
-    // 末尾。
+    // 收纳区块摆在列表最底下——排在"未分类"之后，翻到底才碰得到，
+    // 不占常驻区上面的位置。
     const shouldDeal = dealArchive;
     dealArchive = false;
-    if (archived.length) {
+    function renderArchiveBlock() {
+      if (!archived.length) return;
       // 搜索有命中就强制展开：搜了半天却因为收纳区收着而看不到结果，
       // 用户只会以为没搜到。
       const collapsed = archiveCollapsed && !q;
@@ -352,6 +352,7 @@
     // "未分类" 分隔线下面。
     if (!state.folders.length) {
       noteList.appendChild(buildGroup(active.map((note) => buildRow(note, false))));
+      renderArchiveBlock();
       return;
     }
 
@@ -384,6 +385,7 @@
     });
     noteList.appendChild(unfiledDivide);
     noteList.appendChild(buildGroup(unfiled.map((note) => buildRow(note, false))));
+    renderArchiveBlock();
   }
 
   // 一串文本行装进同一个容器，:first-child 才能把第一行顶上的细线去掉。
