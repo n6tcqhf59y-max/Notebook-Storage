@@ -565,17 +565,38 @@
     flex: none; width: 15px; height: 15px; margin-top: 3px;
     border-radius: 4px; border: 1.5px solid rgba(255,255,255,0.4);
     cursor: pointer; position: relative;
-    transition: background .15s, border-color .15s;
+    transition: background .2s ease, border-color .2s ease, box-shadow .25s ease;
   }
   .editor .chk-box:hover { border-color: rgba(127,209,185,0.75); }
-  .editor .chk-item.checked .chk-box { background: #7fd1b9; border-color: #7fd1b9; }
-  .editor .chk-item.checked .chk-box::after {
-    content: ''; position: absolute; left: 4px; top: 1px; width: 3px; height: 7px;
-    border: solid #0b1a15; border-width: 0 2px 2px 0; transform: rotate(40deg);
+  .editor .chk-item.checked .chk-box {
+    background: #7fd1b9; border-color: #7fd1b9;
+    box-shadow: 0 0 8px rgba(127,209,185,0.45);
   }
-  .editor .chk-text { flex: 1; min-width: 0; }
+  /* 对勾常驻在 DOM 里，只是平时缩成 0；勾上时弹出来，取消时缩回去——
+     两个方向都有过渡，而不是凭空出现/消失。 */
+  .editor .chk-box::after {
+    content: ''; position: absolute; left: 4px; top: 1px; width: 3px; height: 7px;
+    border: solid #0b1a15; border-width: 0 2px 2px 0;
+    transform: rotate(40deg) scale(0); opacity: 0;
+    transition: transform .22s cubic-bezier(.2,.9,.3,1.5), opacity .15s ease;
+  }
+  .editor .chk-item.checked .chk-box::after { transform: rotate(40deg) scale(1); opacity: 1; }
+  /* 点下去那一下方框轻轻一弹。.chk-pop 由 JS 临时挂上、播完就摘，不存盘。 */
+  .editor .chk-box.chk-pop { animation: chkPop .26s cubic-bezier(.3,.7,.4,1.4); }
+  @keyframes chkPop {
+    0% { transform: scale(1); }
+    40% { transform: scale(.78); }
+    100% { transform: scale(1); }
+  }
+  /* 划线用 text-decoration-color 从透明渐显，文字同时变暗——多行换行时
+     每一行都有线，取消时反向淡出。 */
+  .editor .chk-text {
+    flex: 1; min-width: 0;
+    text-decoration: line-through; text-decoration-color: transparent;
+    transition: color .3s ease, text-decoration-color .3s ease;
+  }
   .editor .chk-item.checked .chk-text {
-    text-decoration: line-through; text-decoration-color: rgba(255,255,255,0.4);
+    text-decoration-color: rgba(255,255,255,0.45);
     color: rgba(255,255,255,0.45);
   }
 

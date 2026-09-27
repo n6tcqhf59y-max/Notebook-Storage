@@ -162,15 +162,15 @@
     } else if (type === 'image') {
       addItem('复制图片', () => copyImage(id));
     } else if (type === 'text') {
-      // id 在这个分支是 { range, chkEl, strikeEl }：range 是右键那一刻的
+      // id 在这个分支是 { range, chkEls, strikeEl }：range 是右键那一刻的
       // 选区快照（菜单本身会偷走一次 mousedown，靠它而不是靠实时 selection
-      // 才不会点到菜单项时选区已经被清掉）；chkEl/strikeEl 是光标底下命中
-      // 的已有勾选项/删除线元素，有就说明这里能"取消"。
-      const { range, chkEl, strikeEl } = id;
-      if (chkEl) addItem('取消勾选框', () => unwrapChecklistItem(chkEl));
+      // 才不会点到菜单项时选区已经被清掉）；chkEls 是这次要取消的所有勾选项
+      // （选区碰到的每一条，加上光标底下那一条），strikeEl 是光标底下的删除线。
+      const { range, chkEls, strikeEl } = id;
+      if (chkEls.length) addItem('取消勾选框', () => chkEls.forEach(unwrapChecklistItem));
       if (strikeEl) addItem('取消划横线', () => unwrapEl(strikeEl));
       if (range) {
-        if (chkEl || strikeEl) addSep();
+        if (chkEls.length || strikeEl) addSep();
         addItem('加勾选框', () => addChecklist(range));
         addItem('划横线', () => wrapRangeWith(range, 'txt-strike'));
       }
@@ -1066,18 +1066,24 @@
       showCtxMenu(e.clientX, e.clientY, 'image', e.target);
       return;
     }
-    const chkEl = e.target.closest('.chk-item');
     const strikeEl = e.target.closest('.txt-strike');
     const sel = window.getSelection();
     const hasSelection = !!(sel && sel.rangeCount > 0 && !sel.isCollapsed
       && editor.contains(sel.anchorNode) && editor.contains(sel.focusNode));
-    if (!chkEl && !strikeEl && !hasSelection) return;
-    e.preventDefault();
-    e.stopPropagation();
     // 选区在右键这一刻就存成快照——菜单项本身的 mousedown 会把当前选区
     // 清掉，等真正点击处理函数跑起来时 window.getSelection() 早就是空的了。
     const range = hasSelection ? sel.getRangeAt(0).cloneRange() : null;
-    showCtxMenu(e.clientX, e.clientY, 'text', { range, chkEl, strikeEl });
+    // 选中好几行勾选项再右键，要一次全部取消，不能只认光标底下那一条：
+    // 凡是跟选区有交集的 .chk-item 都算上，再并上光标直接点中的那条。
+    const chkEls = range
+      ? [...editor.querySelectorAll('.chk-item')].filter((el) => range.intersectsNode(el))
+      : [];
+    const hitChk = e.target.closest('.chk-item');
+    if (hitChk && !chkEls.includes(hitChk)) chkEls.push(hitChk);
+    if (!chkEls.length && !strikeEl && !hasSelection) return;
+    e.preventDefault();
+    e.stopPropagation();
+    showCtxMenu(e.clientX, e.clientY, 'text', { range, chkEls, strikeEl });
   });
 
   // 划横线是往选区外面套一层 <span>。大多数选区能直接 surroundContents；
@@ -1188,6 +1194,11 @@
     if (!item) return;
     item.classList.toggle('checked');
     handleEditorInput();
+    // 先存盘再挂动画类，存下去的 HTML 里就不会带着 chk-pop。
+    box.classList.remove('chk-pop');
+    void box.offsetWidth; // 连点时强制重排，动画才能从头再播
+    box.classList.add('chk-pop');
+    box.addEventListener('animationend', () => box.classList.remove('chk-pop'), { once: true });
   });
 
   // Ctrl+1/2/3（或设置面板里改过的组合键）套三档标题。只在正文本身有焦点时
