@@ -590,14 +590,22 @@
   }
   /* 划线用 text-decoration-color 从透明渐显，文字同时变暗——多行换行时
      每一行都有线，取消时反向淡出。 */
+  /* 没勾的时候不能挂着一条"透明"的删除线等着淡入——选中文字时 Chromium
+     会用选区的前景色重画装饰线，透明线就在蓝底上现形了。所以未勾选态
+     text-decoration-line 必须是 none。
+     离散属性配 allow-discrete：勾上时立刻变成 line-through 再让颜色淡入；
+     取消时颜色先淡出，.3s 之后线型才切回 none，两个方向都有过渡。 */
   .editor .chk-text {
     flex: 1; min-width: 0;
-    text-decoration: line-through; text-decoration-color: transparent;
-    transition: color .3s ease, text-decoration-color .3s ease;
+    text-decoration-line: none; text-decoration-color: transparent;
+    transition: color .3s ease, text-decoration-color .3s ease, text-decoration-line 0s linear .3s;
+    transition-behavior: allow-discrete;
   }
   .editor .chk-item.checked .chk-text {
+    text-decoration-line: line-through;
     text-decoration-color: rgba(255,255,255,0.45);
     color: rgba(255,255,255,0.45);
+    transition: color .3s ease, text-decoration-color .3s ease, text-decoration-line 0s;
   }
 
   /* --- hover bubble: full title ------------------------------------------- */
