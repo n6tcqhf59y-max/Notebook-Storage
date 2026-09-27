@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, screen, desktopCapturer } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, desktopCapturer, clipboard, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const fsSync = require('fs');
@@ -509,6 +509,14 @@ function watchDisplays() {
 ipcMain.handle('notes:load', () => loadNotes());
 ipcMain.handle('notes:save', (_e, data) => saveNotes(data));
 ipcMain.handle('glass:geometry', () => geometry());
+// 编辑器里的图片右键「复制图片」：渲染进程只有 data URL，写系统剪贴板
+// 得在主进程用 nativeImage 转一下，粘到微信/Word 等外部程序才认图片。
+ipcMain.handle('clip:writeImage', (_e, dataUrl) => {
+  const img = nativeImage.createFromDataURL(dataUrl);
+  if (img.isEmpty()) return false;
+  clipboard.writeImage(img);
+  return true;
+});
 ipcMain.handle('glass:refresh', () => { snapLastAt = 0; requestSnapshot('manual'); });
 
 // 自绘窗口按钮。这里全部转交给原生实现，不自己算矩形——

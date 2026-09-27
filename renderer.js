@@ -148,6 +148,8 @@
       addItem('新建文件夹并移入…', () => openFolderDlg({ mode: 'create', thenMoveNoteId: id }));
       addSep();
       addItem('删除', () => removeNote(id), true);
+    } else if (type === 'image') {
+      addItem('复制图片', () => copyImage(id));
     } else if (type === 'folder') {
       addItem('在此新建文本', () => createNote(id));
       addItem('重命名…', () => openFolderDlg({ mode: 'rename', folderId: id }));
@@ -866,6 +868,28 @@
       handleEditorInput();
     }
   });
+
+  // 图片右键 → 复制到系统剪贴板。这里的 id 参数直接传 <img> 元素本身。
+  editor.addEventListener('contextmenu', (e) => {
+    if (e.target.tagName !== 'IMG') return;
+    e.preventDefault();
+    e.stopPropagation();
+    showCtxMenu(e.clientX, e.clientY, 'image', e.target);
+  });
+
+  async function copyImage(img) {
+    let src = img.src;
+    // 粘贴进来的都是 data URL；万一有别的来源（旧数据里的路径之类），
+    // 先画到 canvas 上转成 PNG data URL 再交给主进程。
+    if (!src.startsWith('data:')) {
+      const c = document.createElement('canvas');
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      c.getContext('2d').drawImage(img, 0, 0);
+      src = c.toDataURL('image/png');
+    }
+    await window.notesAPI.copyImage(src);
+  }
 
   editor.addEventListener('dblclick', (e) => {
     if (e.target.tagName === 'IMG') {
