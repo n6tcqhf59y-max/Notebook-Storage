@@ -698,10 +698,9 @@
   .ctx-item.danger:hover { background: rgba(232, 68, 54, 0.16); }
   .ctx-sep { height: 1px; margin: 4px 6px; background: rgba(255,255,255,0.1); }
 
-  /* --- 设置弹窗 · 快捷键列表 -------------------------------------------------
-     复用新建文件夹那套 .pdlg 玻璃卡片外壳，只在里面加一份可录制的
-     组合键列表。 */
-  .kb-list { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+  /* --- 设置面板 · 快捷键列表 -------------------------------------------------
+     面板外壳是 .setpop，这里只管里面那份可录制的组合键列表。 */
+  .kb-list { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
   .kb-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .kb-label { font-size: 12.5px; color: #dfe3ea; }
   .kb-key {
@@ -714,8 +713,53 @@
   .kb-key:hover { background: rgba(255,255,255,0.1); }
   .kb-key.recording { border-color: #7fd1b9; color: #7fd1b9; background: rgba(127,209,185,0.12); }
 
+  /* --- 设置面板 ----------------------------------------------------------------
+     照抄 Claude Code 的 .tagpop + .settingspop：260px 宽、磨砂玻璃（背景 alpha 由
+     shell.js 里 registerPane 跟着桌面亮度调）、从 ☰ 胶囊下方弹出，开合是一次
+     小幅缩放+淡入淡出（大幅缩放会让 backdrop-filter 每帧重糊、闪）。 */
+  .setpop {
+    position: fixed; z-index: 45; left: 16px; top: 54px;
+    width: 260px; max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 62px);
+    display: flex; flex-direction: column;
+    border-radius: 16px;
+    background: rgba(18, 22, 32, 0.62); backdrop-filter: blur(26px) saturate(1.4);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.22),
+      inset 0 0 0 1px rgba(255,255,255,0.08);
+    filter: drop-shadow(0 24px 60px rgba(0,0,0,0.52));
+    color: #eef1f6; font-family: "Segoe UI", system-ui, sans-serif;
+    opacity: 0; visibility: hidden;
+    transform-origin: left -8px;
+    will-change: transform, opacity; backface-visibility: hidden;
+    -webkit-app-region: no-drag;
+  }
+  .setpop:focus { outline: none; }
+  .setpop.show { visibility: visible; opacity: 1; transform: none; }
+  .setpop.opening { animation: setPopIn .30s cubic-bezier(.32,1.12,.5,1) both; }
+  .setpop.closing { animation: setPopOut .18s cubic-bezier(.4,0,1,1) both; }
+  @keyframes setPopIn {
+    0%   { opacity: 0; transform: translateY(-6px) scale(.975); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes setPopOut {
+    0%   { opacity: 1; transform: translateY(0) scale(1); }
+    100% { opacity: 0; transform: translateY(-5px) scale(.98); }
+  }
+  .setpop .stg-page { display: flex; flex-direction: column; min-height: 0; }
+  .sp-head {
+    flex: none; display: flex; align-items: center; gap: 6px;
+    padding: 13px 16px 10px; border-bottom: 1px solid rgba(255,255,255,0.08);
+  }
+  .sp-title { font-size: calc(13.5px * var(--fontScale)); font-weight: 700; flex: 1; }
+  /* min-height 60vh 也是照抄 Claude Code 的 .tag-body：面板是一整条竖着的玻璃，
+     不随内容多少缩成一小块。 */
+  .sp-body { flex: 1 1 auto; min-height: 60vh; overflow-y: auto; padding: 8px 9px 12px; }
+  .setpop .kb-label { font-size: 12px; }
+  .setpop .kb-key { min-width: 88px; }
+
   /* --- 设置弹窗 · 选项列表（第一页） ------------------------------------------- */
-  .stg-menu { display: flex; flex-direction: column; gap: 4px; margin-top: 14px; }
+  .stg-menu { display: flex; flex-direction: column; gap: 4px; }
   .stg-menu-item {
     display: flex; align-items: center; justify-content: space-between;
     padding: 10px 12px; border-radius: 9px; cursor: pointer;
@@ -727,7 +771,7 @@
   .stg-page-head { display: flex; align-items: center; gap: 6px; }
   .stg-back {
     border: 0; background: transparent; color: #dfe3ea; cursor: pointer;
-    font-size: 19px; line-height: 1; padding: 2px 7px; border-radius: 7px;
+    font-size: 19px; line-height: 1; padding: 0 7px 2px; margin-left: -6px; border-radius: 7px;
     transition: background .15s;
   }
   .stg-back:hover { background: rgba(255,255,255,0.1); }
@@ -801,29 +845,29 @@
     </div>
   </div>
 
-  <div class="pdlg" id="settingsDlg" tabindex="-1">
-    <div class="pdlg-card" style="width:min(420px, 84vw)">
-      <!-- 第一页：选项列表。以后新加的设置项都往这个列表里塞一行，
-           不再往这层加别的内容——具体设置各自开一页，靠 stgBack 返回。 -->
-      <div class="stg-page" id="stgPageMenu">
-        <div class="pdlg-title">设置</div>
+  <!-- 设置面板：从左上角 ☰ 胶囊正下方弹出，再点一次胶囊收起——跟 Claude Code
+       的 #settingsPop 同一套（位置、玻璃、开合动画都照抄），不是居中模态框。
+       两页共用这一块面板：第一页是选项列表，以后新加的设置项都往 stgMenu 里
+       塞一行；具体设置各自开一页，靠 stgBack 返回。 -->
+  <div class="setpop" id="settingsPop" tabindex="-1">
+    <div class="stg-page" id="stgPageMenu">
+      <div class="sp-head"><div class="sp-title">设置</div></div>
+      <div class="sp-body">
         <div class="stg-menu" id="stgMenu"></div>
-        <div class="pdlg-actions">
-          <button class="pdlg-btn" id="sdlgCloseMenu">关闭</button>
-        </div>
       </div>
-      <!-- 第二页：快捷键设置，点列表里那一行才翻进来。 -->
-      <div class="stg-page" id="stgPageKb" style="display:none">
-        <div class="stg-page-head">
-          <button class="stg-back" id="stgBack" title="返回">‹</button>
-          <div class="pdlg-title">快捷键设置</div>
-        </div>
+    </div>
+    <!-- 第二页：快捷键设置，点列表里那一行才翻进来。 -->
+    <div class="stg-page" id="stgPageKb" style="display:none">
+      <div class="sp-head">
+        <button class="stg-back" id="stgBack" title="返回">‹</button>
+        <div class="sp-title">快捷键设置</div>
+      </div>
+      <div class="sp-body">
         <div class="pdlg-sub">正文里的标题快捷键，点右边的按钮可以录制新组合键</div>
         <div class="kb-list" id="kbList"></div>
         <div class="pdlg-msg" id="kbMsg"></div>
         <div class="pdlg-actions">
           <button class="pdlg-btn" id="sdlgReset">恢复默认</button>
-          <button class="pdlg-btn primary" id="sdlgClose">完成</button>
         </div>
       </div>
     </div>

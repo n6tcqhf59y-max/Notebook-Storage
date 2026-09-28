@@ -652,19 +652,18 @@
   });
 
   // --- 设置弹窗 -----------------------------------------------------------
-  // 左上角三条横线点开的是一个两页的玻璃卡片：第一页是选项列表（以后加的
+  // 左上角 ☰ 胶囊点开的是它正下方的一块两页玻璃面板（跟 Claude Code 的设置
+  // 面板同一套：再点一次胶囊、或点面板外面就收起）。第一页是选项列表（以后加的
   // 设置项都往 SETTINGS_MENU 里追加一行），点进某一项才翻到它自己的第二页。
   // 目前只有"快捷键设置"一项。
-  const settingsDlg = document.getElementById('settingsDlg');
+  const settingsPop = document.getElementById('settingsPop');
   const stgPageMenu = document.getElementById('stgPageMenu');
   const stgPageKb = document.getElementById('stgPageKb');
   const stgMenu = document.getElementById('stgMenu');
   const stgBack = document.getElementById('stgBack');
-  const sdlgCloseMenu = document.getElementById('sdlgCloseMenu');
   const kbList = document.getElementById('kbList');
   const kbMsg = document.getElementById('kbMsg');
   const sdlgReset = document.getElementById('sdlgReset');
-  const sdlgClose = document.getElementById('sdlgClose');
 
   function openKbPage() {
     kbMsg.textContent = '';
@@ -697,11 +696,11 @@
     }
   }
 
-  // 两页共用同一个弹窗，谁在显示只看 display——弹窗本身的开关是 settingsDlg
+  // 两页共用同一块面板，谁在显示只看 display——面板本身的开关是 settingsPop
   // 的 .show 类，跟这个是两回事。
   function showSettingsPage(page) {
-    stgPageMenu.style.display = page === stgPageMenu ? 'block' : 'none';
-    stgPageKb.style.display = page === stgPageKb ? 'block' : 'none';
+    stgPageMenu.style.display = page === stgPageMenu ? '' : 'none';
+    stgPageKb.style.display = page === stgPageKb ? '' : 'none';
   }
   // 正在等待下一次按键的标题级别；同一时刻只录一个，非空时全局标题快捷键
   // 监听要让路，否则录制途中弹出来的按键会先把当前标题切了。
@@ -780,21 +779,52 @@
     document.addEventListener('keydown', onKey, true);
   }
 
-  function openSettingsDlg() {
-    renderStgMenu();
-    showSettingsPage(stgPageMenu); // 每次点三条横线都从选项列表这一页开始，不记上次翻到哪
-    settingsDlg.classList.add('show');
-    // 焦点从三条横线按钮挪进弹窗自己身上——弹窗的 Esc 监听挂在 settingsDlg
-    // 这个元素上，焦点不在它或它的子孙里的话键盘事件根本冒不到这儿。
-    settingsDlg.focus({ preventScroll: true });
-  }
-  function closeSettingsDlg() {
-    settingsDlg.classList.remove('show');
+  let settingsOpen = false;
+
+  // 面板左边对齐胶囊、顶边在胶囊下方 10px，跟 Claude Code 的 place() 一样。
+  function placeSettings() {
+    const r = btnSettings.getBoundingClientRect();
+    const w = settingsPop.offsetWidth, EDGE = 8, GAP = 10;
+    settingsPop.style.left = Math.min(Math.max(EDGE, r.left), window.innerWidth - EDGE - w) + 'px';
+    settingsPop.style.top = (r.bottom + GAP) + 'px';
   }
 
-  btnSettings.addEventListener('click', openSettingsDlg);
-  sdlgCloseMenu.addEventListener('click', closeSettingsDlg);
-  sdlgClose.addEventListener('click', closeSettingsDlg);
+  function openSettingsDlg() {
+    settingsOpen = true;
+    renderStgMenu();
+    showSettingsPage(stgPageMenu); // 每次点开都从选项列表这一页开始，不记上次翻到哪
+    btnSettings.classList.add('on');
+    settingsPop.classList.remove('closing');
+    settingsPop.classList.add('show');
+    placeSettings();
+    settingsPop.classList.remove('opening'); void settingsPop.offsetWidth; settingsPop.classList.add('opening');
+    // 焦点挪进面板自己身上——Esc 监听挂在 settingsPop 上，焦点不在它或它的
+    // 子孙里的话键盘事件根本冒不到这儿。
+    settingsPop.focus({ preventScroll: true });
+  }
+  function closeSettingsDlg() {
+    if (!settingsOpen) return;
+    settingsOpen = false;
+    btnSettings.classList.remove('on');
+    settingsPop.classList.remove('opening');
+    settingsPop.classList.add('closing');
+  }
+  settingsPop.addEventListener('animationend', (e) => {
+    if (e.animationName === 'setPopOut' && !settingsOpen) settingsPop.classList.remove('show', 'closing');
+    else if (e.animationName === 'setPopIn') settingsPop.classList.remove('opening');
+  });
+
+  btnSettings.addEventListener('click', (e) => {
+    e.stopPropagation();
+    settingsOpen ? closeSettingsDlg() : openSettingsDlg();
+  });
+  // 点面板和胶囊以外的任何地方都收起。录制快捷键途中不收，免得点歪一下前功尽弃。
+  document.addEventListener('mousedown', (e) => {
+    if (!settingsOpen || recordingAction) return;
+    if (settingsPop.contains(e.target) || btnSettings.contains(e.target)) return;
+    closeSettingsDlg();
+  }, true);
+  window.addEventListener('resize', () => { if (settingsOpen) placeSettings(); });
   stgBack.addEventListener('click', () => showSettingsPage(stgPageMenu));
   sdlgReset.addEventListener('click', () => {
     state.settings.headingKeys = { ...DEFAULT_HEADING_KEYS };
@@ -803,11 +833,10 @@
     kbMsg.classList.remove('bad');
     renderKbList();
   });
-  settingsDlg.addEventListener('mousedown', (e) => { if (e.target === settingsDlg) closeSettingsDlg(); });
-  settingsDlg.addEventListener('keydown', (e) => {
+  settingsPop.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || recordingAction) return;
     e.preventDefault();
-    // 在快捷键这层按 Esc 先退回选项列表，退到头了再按一次才真正关掉弹窗，
+    // 在快捷键这层按 Esc 先退回选项列表，退到头了再按一次才真正收起面板，
     // 跟点 ‹ 返回箭头是同一件事。
     if (stgPageKb.style.display !== 'none') showSettingsPage(stgPageMenu);
     else closeSettingsDlg();
