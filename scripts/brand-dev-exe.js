@@ -11,6 +11,7 @@
  * 把 path.txt 指向副本。由 postinstall 调用，幂等，--force 可强制重做。
  */
 const fs = require('fs')
+const os = require('os')
 const path = require('path')
 const { execFileSync } = require('child_process')
 
@@ -39,11 +40,18 @@ try {
   if (fresh && !process.argv.includes('--force')) {
     log('Jot.exe already branded, skipping (pass --force to redo)')
   } else {
-    fs.copyFileSync(SRC_EXE, OUT_EXE)
+    // rcedit.exe 走 ANSI 文件 API，路径里有中文（项目目录叫「笔记收纳」）
+    // 就报 "Unable to load file"。所以 exe 和 ico 先复制到纯 ASCII 的临时目录
+    // 里改，改完再整份复制回来。
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'brand-'))
+    const tmpExe = path.join(tmpDir, 'app.exe')
+    const tmpIco = path.join(tmpDir, 'app.ico')
+    fs.copyFileSync(SRC_EXE, tmpExe)
+    fs.copyFileSync(ICO, tmpIco)
     const version = require(path.join(ROOT, 'package.json')).version
     execFileSync(RCEDIT, [
-      OUT_EXE,
-      '--set-icon', ICO,
+      tmpExe,
+      '--set-icon', tmpIco,
       '--set-version-string', 'CompanyName', NAME,
       '--set-version-string', 'ProductName', NAME,
       '--set-version-string', 'FileDescription', NAME,   // <- 任务管理器那一行的标签
@@ -53,6 +61,8 @@ try {
       '--set-file-version', version,
       '--set-product-version', version,
     ], { stdio: 'inherit' })
+    fs.copyFileSync(tmpExe, OUT_EXE)
+    fs.rmSync(tmpDir, { recursive: true, force: true })
     log('Jot.exe branded')
   }
   if (fs.readFileSync(PATH_TXT, 'utf8').trim() !== 'Jot.exe') {
