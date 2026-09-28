@@ -552,7 +552,7 @@ function createWindow() {
     minWidth: 640,
     minHeight: 420,
     // 任务栏和 Alt+Tab 里显示的就是它。用 .ico 而不是 .png：appicon.png 是
-    // 1024px 的单行 "Jot" 字标（白字透明底），.ico 把它预先缩到 16~256 每个
+    // 1024px 的肥皂泡图标（透明底），.ico 把它预先缩到 16~256 每个
     // 标准尺寸存一份，Windows 不用再自己重采样。
     icon: path.join(__dirname, 'appicon.ico'),
     // 真透明：桌面原样透出，不经过 DWM 的材质层，所以没有 acrylic 那层灰调。

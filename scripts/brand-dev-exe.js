@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * 开发运行时的品牌化：让 `electron .` 在任务栏和任务管理器里显示成 "Jot"。
+ * 开发运行时的品牌化：让 `electron .` 在任务栏和任务管理器里显示成「笔记收纳」。
  *
  * 为什么必须做这一步：开发模式下应用跑的是 node_modules/electron/dist/electron.exe，
  * 而 **Windows 任务栏的图标取自 exe 的 PE 图标资源，不是 BrowserWindow 的
@@ -19,8 +19,10 @@ const DIST = path.join(ROOT, 'node_modules', 'electron', 'dist')
 const SRC_EXE = path.join(DIST, 'electron.exe')
 const OUT_EXE = path.join(DIST, 'Jot.exe')
 const PATH_TXT = path.join(ROOT, 'node_modules', 'electron', 'path.txt')
-// 多尺寸 ICO，16~256 每个尺寸都是 appicon.png（1024px "Jot" 字标）预先缩放好的。
+// 多尺寸 ICO，16~256 每个尺寸都是 appicon.png（1024px 肥皂泡图标）预先缩放好的。
 const ICO = path.join(ROOT, 'appicon.ico')
+// 显示名。exe 文件名仍叫 Jot.exe：path.txt 和各处启动器都按这个名字找，改中文文件名没收益只添风险。
+const NAME = '笔记收纳'
 const RCEDIT = path.join(ROOT, 'node_modules', 'electron-winstaller', 'vendor', 'rcedit.exe')
 
 const log = (...a) => console.log('[brand]', ...a)
@@ -42,12 +44,12 @@ try {
     execFileSync(RCEDIT, [
       OUT_EXE,
       '--set-icon', ICO,
-      '--set-version-string', 'CompanyName', 'Jot',
-      '--set-version-string', 'ProductName', 'Jot',
-      '--set-version-string', 'FileDescription', 'Jot',   // <- 任务管理器那一行的标签
-      '--set-version-string', 'InternalName', 'Jot',
+      '--set-version-string', 'CompanyName', NAME,
+      '--set-version-string', 'ProductName', NAME,
+      '--set-version-string', 'FileDescription', NAME,   // <- 任务管理器那一行的标签
+      '--set-version-string', 'InternalName', NAME,
       '--set-version-string', 'OriginalFilename', 'Jot.exe',
-      '--set-version-string', 'LegalCopyright', 'Jot',
+      '--set-version-string', 'LegalCopyright', NAME,
       '--set-file-version', version,
       '--set-product-version', version,
     ], { stdio: 'inherit' })
