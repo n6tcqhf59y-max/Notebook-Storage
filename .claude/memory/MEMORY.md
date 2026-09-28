@@ -6,5 +6,5 @@
 - [Dock 侧栏参照](dock-sidebar-reference.md) — ★"学Dock"=C:\projects-claude\claude code\index.html（只读，Dock 已改名 Claude Code）；项目玻璃块/对话细线行/新建弹窗的行号
 - [合成鼠标测不了窗口拖动](synthetic-mouse-cannot-test-window-drag.md) — ★mouse_event/CDP 驱动不了 Chromium 拖窗，得到的 FAIL 是假的，别据此改代码；先跑对照组
 - [截图拍不到自排除窗口](screenshot-cannot-capture-excluded-window.md) — ★WDA_EXCLUDEFROMCAPTURE 窗口截图只会拍到背后桌面，验证UI改动靠用户肉眼看，别浪费时间截图
-- [标题文字字体](title-fonts.md) — ★jot「筆記收納」/Nook「文件管理器」=辰宇落雁体Thin（缺简体笔记纳故用繁体；裁剪woff2，改字要重裁），Claude Code(原Dock)=Pristina
+- [无标题字+全透明](title-fonts.md) — ★2026-09-28起三软件顶部都不放标题字、整窗tint 0全透明，别再为区分窗口加底色/标题；旧字体方案留档
 - [新功能默认要带动效](ui-features-need-motion.md) — ★做新交互/折叠展开默认加过渡，参照ClaudeZy的dragging/splitting双状态+文字瞬隐慢淡手法
