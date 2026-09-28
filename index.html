@@ -42,9 +42,61 @@
      app-region:drag 让 Chromium 在命中测试里把这块报成 HTCAPTION，于是
      移动、双击最大化、拖到边缘吸附全归 Windows 管，这里一行 JS 都不用写。 */
   .titlebar {
-    flex: none; height: 38px;
+    /* 58px 跟 Claude Code 的 --paneTop 一致：左上角胶囊占 8~44px，下面留 14px 气口再接面板。 */
+    flex: none; height: 58px;
     -webkit-app-region: drag;
     position: relative;
+  }
+
+  /* 左上角菜单胶囊：照抄 Claude Code 顶栏 ☰ chip（claude code/index.html 的
+     .tagchip），数值一致，三个软件左上角长得一样。玻璃是 shader 的——shell.js
+     用 glass.registerCard 把它的矩形喂进 uCards，这里只有描边、凸起阴影和圆顶
+     渐变。**不能加 background / backdrop-filter**，那会把底下的折射盖死。 */
+  .glasschip {
+    position: relative;
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    height: 36px; min-width: 108px; padding: 0 26px;
+    border-radius: 999px; cursor: pointer; border: 0;
+    background: transparent;
+    color: #f6f8fc; font-family: "Segoe UI", system-ui, sans-serif;
+    font-size: calc(13.5px * var(--fontScale)); font-weight: 600; letter-spacing: .06em;
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,0.34),
+      inset 0 -2px 4px rgba(0,0,0,0.26),
+      inset 0 0 0 1px rgba(255,255,255,0.10),
+      0 4px 10px rgba(0,0,0,0.30),
+      0 1px 2px rgba(0,0,0,0.22);
+    text-shadow: 0 1px 2px rgba(0,0,0,0.45);
+    transition: box-shadow .18s ease, transform .14s ease;
+    -webkit-app-region: no-drag;
+  }
+  .glasschip::before {
+    content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    background: linear-gradient(to bottom,
+      rgba(255,255,255,0.16), rgba(255,255,255,0.03) 52%, rgba(0,0,0,0.10));
+  }
+  .glasschip > * { position: relative; }
+  .glasschip:hover {
+    transform: translateY(-1px);
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,0.44),
+      inset 0 -2px 4px rgba(0,0,0,0.24),
+      inset 0 0 0 1px rgba(255,255,255,0.16),
+      0 6px 14px rgba(0,0,0,0.34),
+      0 1px 2px rgba(0,0,0,0.22);
+  }
+  /* 面板开着时按下去：圆顶翻面，阴影在上、亮光在下。 */
+  .glasschip.on {
+    transform: translateY(0);
+    box-shadow:
+      inset 0 2px 5px rgba(0,0,0,0.30),
+      inset 0 -1.5px 0 rgba(255,255,255,0.26),
+      inset 0 0 0 1px rgba(255,255,255,0.30),
+      0 1px 3px rgba(0,0,0,0.24);
+  }
+  .glasschip.on::before {
+    background: linear-gradient(to bottom,
+      rgba(0,0,0,0.12), rgba(255,255,255,0.04) 55%, rgba(255,255,255,0.12));
   }
 
   /* --- 窗口按钮 ------------------------------------------------------------ */
@@ -687,9 +739,7 @@
   <div class="titlebar"></div>
 
   <div class="controls-left" id="menuBtn">
-    <button class="ctl" id="btnSettings" title="设置 / 快捷键">
-      <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
-    </button>
+    <button class="glasschip" id="btnSettings" title="设置 / 快捷键"><span>☰</span></button>
   </div>
 
   <div class="controls" id="controls">

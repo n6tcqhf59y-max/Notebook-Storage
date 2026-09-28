@@ -39,6 +39,9 @@
     // 悬浮气泡和右键菜单本来就比模块厚，基准 alpha 高、加的量就少。
     window.glass.registerPane(document.getElementById('hovertip'), { r: 20, g: 24, b: 34, a: 0.55, boost: 0.30 });
     window.glass.registerPane(document.getElementById('ctxMenu'),  { r: 24, g: 26, b: 32, a: 0.72, boost: 0.20 });
+    // 左上角 ☰ 胶囊走 shader 折射玻璃（跟 Claude Code 的顶栏 chip 同一套），
+    // 不是 CSS 磨砂——它本身没有 background，没注册就是一行裸字浮在桌面上。
+    window.glass.registerCard(document.getElementById('btnSettings'));
   }
 
   // 模块尺寸变了（拖分隔条、窗口缩放、字体缩放引起的重排）就重画玻璃。
