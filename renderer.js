@@ -995,18 +995,54 @@
     editorMeta.textContent = `创建于 ${formatTime(note.createdAt)} · 更新于 ${formatTime(note.updatedAt)}`;
   }
 
+  // 每篇文本各自的阅读位置（编辑器 scrollTop），只存内存：切走再切回来
+  // 能回到原处就够了，不值得为它写盘。
+  const scrollPos = new Map();
+  let renderedNoteId = null;
+  // 恢复期间（等图片解码撑开高度）编辑器会因 innerHTML 重写 / 高度不足
+  // 被动触发 scroll，那些不是用户滚的，不能记下来覆盖目标位置。
+  let restoringScroll = 0;
+
+  editor.addEventListener('scroll', () => {
+    if (restoringScroll || !renderedNoteId) return;
+    scrollPos.set(renderedNoteId, editor.scrollTop);
+  });
+
+  function restoreEditorScroll(noteId) {
+    const target = scrollPos.get(noteId) || 0;
+    const token = ++restoringScroll;
+    editor.scrollTop = target;
+    // 图片是 dataURL，解码前高度为 0，scrollTop 会被夹小；等全部解码后再设一次。
+    const imgs = Array.from(editor.querySelectorAll('img'));
+    Promise.all(imgs.map((img) => img.decode().catch(() => {}))).then(() => {
+      requestAnimationFrame(() => {
+        if (token !== restoringScroll) return;
+        if (renderedNoteId === noteId) editor.scrollTop = target;
+        restoringScroll = 0;
+      });
+    });
+  }
+
   function renderEditor() {
+    // 先把当前这篇的位置记下来（包括重绘同一篇的情况，比如收纳/改文件夹后
+    // 也会走到这里，不该把人弹回顶部）。
+    if (renderedNoteId && !restoringScroll && editorWrap.style.display !== 'none') {
+      scrollPos.set(renderedNoteId, editor.scrollTop);
+    }
     const note = getSelectedNote();
     if (!note) {
       editorEmpty.style.display = 'flex';
       editorWrap.style.display = 'none';
+      renderedNoteId = null;
       return;
     }
     editorEmpty.style.display = 'none';
     editorWrap.style.display = 'flex';
     editorHeading.value = note.heading || '';
     editor.innerHTML = note.content || '';
+    renderedNoteId = note.id;
     renderEditorMeta();
+    restoreEditorScroll(note.id);
   }
 
   function handleHeadingInput() {
