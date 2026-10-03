@@ -995,9 +995,28 @@
     editorMeta.textContent = `创建于 ${formatTime(note.createdAt)} · 更新于 ${formatTime(note.updatedAt)}`;
   }
 
-  // 每篇文本各自的阅读位置（编辑器 scrollTop），只存内存：切走再切回来
-  // 能回到原处就够了，不值得为它写盘。
+  // 每篇文本各自的阅读位置（编辑器 scrollTop）+ 最后看的是哪篇。
+  // 存进 settings.json 而不是 notes.json：这是界面状态，滚一下就要写，
+  // 不该每次都去碰带备份/原子写的用户数据文件。
   const scrollPos = new Map();
+  let viewSaveTimer = null;
+
+  function saveViewState() {
+    if (viewSaveTimer) { clearTimeout(viewSaveTimer); viewSaveTimer = null; }
+    // 顺手丢掉已删除文本的位置，不让 settings.json 越攒越大。
+    const alive = new Set(state.notes.map((n) => n.id));
+    const pos = {};
+    for (const [id, top] of scrollPos) if (alive.has(id) && top > 0) pos[id] = Math.round(top);
+    window.settingsAPI.save({ lastNoteId: renderedNoteId, scrollPos: pos })
+      .catch((err) => console.error('保存阅读位置失败', err));
+  }
+
+  function scheduleViewSave() {
+    if (viewSaveTimer) clearTimeout(viewSaveTimer);
+    viewSaveTimer = setTimeout(saveViewState, 600);
+  }
+  // 防抖窗口里关掉程序的话，最后那一下滚动来不及落盘，这里补写一次。
+  window.addEventListener('beforeunload', () => { if (viewSaveTimer) saveViewState(); });
   let renderedNoteId = null;
   // 恢复期间（等图片解码撑开高度）编辑器会因 innerHTML 重写 / 高度不足
   // 被动触发 scroll，那些不是用户滚的，不能记下来覆盖目标位置。
@@ -1006,6 +1025,7 @@
   editor.addEventListener('scroll', () => {
     if (restoringScroll || !renderedNoteId) return;
     scrollPos.set(renderedNoteId, editor.scrollTop);
+    scheduleViewSave();
   });
 
   function restoreEditorScroll(noteId) {
@@ -1040,6 +1060,7 @@
     editorWrap.style.display = 'flex';
     editorHeading.value = note.heading || '';
     editor.innerHTML = note.content || '';
+    if (renderedNoteId !== note.id) scheduleViewSave();
     renderedNoteId = note.id;
     renderEditorMeta();
     restoreEditorScroll(note.id);
@@ -1365,13 +1386,15 @@
 
   // 快捷键存的是界面偏好，不用跟着笔记数据抢那份 400ms 防抖，独立读一次
   // 就够；读不到（还没存过、或者读失败）就留着上面已经填好的默认值。
-  window.settingsAPI.load().then((s) => {
+  // 返回的 settings 也给下面恢复「上次看到哪」用，所以留着这个 promise。
+  const settingsLoaded = window.settingsAPI.load().then((s) => {
     if (s && s.headingKeys && typeof s.headingKeys === 'object') {
       state.settings.headingKeys = { ...DEFAULT_HEADING_KEYS, ...s.headingKeys };
     }
-  }).catch((err) => console.error('读取快捷键设置失败', err));
+    return s || {};
+  }).catch((err) => { console.error('读取快捷键设置失败', err); return {}; });
 
-  window.notesAPI.load().then((data) => {
+  Promise.all([window.notesAPI.load(), settingsLoaded]).then(([data, settings]) => {
     state.notes = (data && data.notes) || [];
     state.folders = (data && data.folders) || [];
     // 旧版本标题存在 note.title/titleManual 上，标题栏拆成第一行输入框
@@ -1391,6 +1414,15 @@
     // 一开程序就停在那上面不合理。
     const first = state.notes.filter((n) => !n.archived).sort((a, b) => b.updatedAt - a.updatedAt)[0];
     if (first) state.selectedId = first.id;
+    // 上次关掉时停在哪篇、每篇滚到哪，原样接上；那篇已经不在了就退回上面的默认。
+    if (settings.scrollPos && typeof settings.scrollPos === 'object') {
+      for (const [id, top] of Object.entries(settings.scrollPos)) {
+        if (typeof top === 'number') scrollPos.set(id, top);
+      }
+    }
+    if (settings.lastNoteId && state.notes.some((n) => n.id === settings.lastNoteId)) {
+      state.selectedId = settings.lastNoteId;
+    }
     renderList('');
     renderEditor();
     // 开机扫一次过期的收纳条目。放在首次渲染之后，这样即便清理动作
