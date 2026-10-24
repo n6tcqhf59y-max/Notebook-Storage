@@ -21,7 +21,7 @@
   const HEADING_TAGS = { h1: 'H1', h2: 'H2', h3: 'H3' };
 
   // selectedId 是左边列表里高亮的那篇（永远是顶层文本）；viewId 是编辑器里
-  // 实际正在看/改的那一页——平时跟 selectedId 相同，点进副页后就是副页的 id。
+  // 实际正在看/改的那一页——平时跟 selectedId 相同，点进子页面后就是子页面的 id。
   const state = {
     notes: [], folders: [], selectedId: null, viewId: null,
     settings: { headingKeys: { ...DEFAULT_HEADING_KEYS } },
@@ -107,11 +107,11 @@
     return state.notes.find((n) => n.id === state.selectedId) || null;
   }
 
-  // --- 副页 -------------------------------------------------------------------
-  // 副页就是一条带 parentId 的普通 note，跟顶层文本存在同一个 notes 数组里，
+  // --- 子页面 -------------------------------------------------------------------
+  // 子页面就是一条带 parentId 的普通 note，跟顶层文本存在同一个 notes 数组里，
   // 只是不进左边列表。正文里指向它的是一个 <span class="sub-link" data-sub=id>，
-  // contenteditable=false 做成一整块：点它就是进副页，不会把光标放进去改字。
-  // 副页里还能再挂副页，层级完全靠 parentId 往上追。
+  // contenteditable=false 做成一整块：点它就是进子页面，不会把光标放进去改字。
+  // 子页面里还能再挂子页面，层级完全靠 parentId 往上追。
 
   function getViewNote() {
     return state.notes.find((n) => n.id === state.viewId) || getSelectedNote();
@@ -134,6 +134,20 @@
     return chainOf(note)[0] || note;
   }
 
+  // 子页面最多往下钻几层（顶层文本算第 0 层）。层级一深人就会迷路，5 层也正好
+  // 对应 index.html 里 --lv1…--lv5 五种层级色——想放宽就把这里和颜色一起加。
+  const MAX_SUB_DEPTH = 5;
+
+  function depthOf(note) {
+    return Math.max(0, chainOf(note).length - 1);
+  }
+
+  // 第 n 层的层级色，给元素挂上 --lc，样式表里统一用 rgb(var(--lc))。
+  function paintLevel(el, n) {
+    const lv = Math.min(MAX_SUB_DEPTH, Math.max(1, n));
+    el.style.setProperty('--lc', `var(--lv${lv})`);
+  }
+
   // 某一页底下的全部子孙（不含自己），删除父页时一起带走。
   function descendantIds(id) {
     const out = new Set();
@@ -147,7 +161,7 @@
     return out;
   }
 
-  // 父页已经不在了的副页（顶层被收纳区到期清掉之类）一并清走，
+  // 父页已经不在了的子页面（顶层被收纳区到期清掉之类）一并清走，
   // 否则它们永远看不见、却一直占着 notes.json。
   function pruneOrphans() {
     let changed = false;
@@ -163,7 +177,7 @@
   function touchNote(note) {
     const now = Date.now();
     note.updatedAt = now;
-    // 改副页也算改了这篇文本：顶层跟着刷新时间，左边列表才会把它顶上来。
+    // 改子页面也算改了这篇文本：顶层跟着刷新时间，左边列表才会把它顶上来。
     const root = rootOf(note);
     if (root !== note) root.updatedAt = now;
   }
@@ -231,8 +245,8 @@
       // （选区碰到的每一条，加上光标底下那一条），strikeEl 是光标底下的删除线。
       const { range, chkEls, strikeEl, subEl } = id;
       if (subEl) {
-        addItem('进入副页', () => enterSubPage(subEl));
-        addItem('取消副页', () => removeSubLink(subEl), true);
+        addItem('进入子页面', () => enterSubPage(subEl));
+        addItem('取消子页面', () => removeSubLink(subEl), true);
         if (chkEls.length || strikeEl || range) addSep();
       }
       if (chkEls.length) addItem('取消勾选框', () => chkEls.forEach(unwrapChecklistItem));
@@ -241,7 +255,20 @@
         if (chkEls.length || strikeEl) addSep();
         addItem('加勾选框', () => addChecklist(range));
         addItem('划横线', () => wrapRangeWith(range, 'txt-strike'));
-        if (!subEl) addItem('添加副页', () => addSubPage(range));
+        if (!subEl) {
+          const view = getViewNote();
+          if (view && depthOf(view) >= MAX_SUB_DEPTH) {
+            // 到底了也照样把这一项摆出来，只是灰掉并说清原因——直接不显示的话，
+            // 用户会以为这个功能坏了。
+            const item = document.createElement('div');
+            item.className = 'ctx-item disabled';
+            item.textContent = `添加子页面（已到第 ${MAX_SUB_DEPTH} 层，最深了）`;
+            item.addEventListener('click', (e) => e.stopPropagation());
+            ctxMenu.appendChild(item);
+          } else {
+            addItem('添加子页面', () => addSubPage(range));
+          }
+        }
       }
     } else if (type === 'folder') {
       addItem('在此新建文本', () => createNote(id));
@@ -349,7 +376,7 @@
     noteList.innerHTML = '';
     const q = (filter || '').trim().toLowerCase();
     const textOf = (n) => ((n.heading || '') + ' ' + (n.content || '').replace(/<[^>]+>/g, ' ')).toLowerCase();
-    // 副页不单独上列表，但搜到副页里的字要能把它所在的那篇顶层文本找出来。
+    // 子页面不单独上列表，但搜到子页面里的字要能把它所在的那篇顶层文本找出来。
     const childrenOf = new Map();
     for (const n of state.notes) {
       if (!n.parentId) continue;
@@ -1075,7 +1102,7 @@
     editorMeta.textContent = `创建于 ${formatTime(note.createdAt)} · 更新于 ${formatTime(note.updatedAt)}`;
   }
 
-  // 副页顶上的一条路径：‹ 返回 · 顶层标题 › … › 当前页。顶层文本不显示。
+  // 子页面顶上的一条路径：‹ 返回 · 顶层标题 › … › 当前页。顶层文本不显示。
   // 路径上的每一段都能点，直接跳回那一层。
   const subCrumb = document.getElementById('subCrumb');
   function renderCrumb(note) {
@@ -1097,11 +1124,36 @@
         subCrumb.appendChild(sep);
       }
       const seg = document.createElement('span');
-      seg.className = 'crumb-seg' + (i === chain.length - 1 ? ' cur' : '');
+      seg.className = 'crumb-seg' + (i === chain.length - 1 ? ' cur' : '') + (i > 0 ? ' lv' : '');
+      if (i > 0) paintLevel(seg, i);
       seg.textContent = computeTitle(n);
       if (i < chain.length - 1) seg.addEventListener('click', () => navigateTo(n.id, 'out'));
       subCrumb.appendChild(seg);
     });
+    const badge = document.createElement('span');
+    badge.className = 'crumb-lv';
+    paintLevel(badge, chain.length - 1);
+    badge.textContent = `第 ${chain.length - 1} 层 / ${MAX_SUB_DEPTH}`;
+    subCrumb.appendChild(badge);
+  }
+
+  // 层级标识：编辑区左边一排竖条，第几层就几根，每根是那一层的颜色——
+  // 一眼看出自己钻得多深。正文里的子页面链接用"下一层"的颜色，
+  // 点进去之后看到的竖条/路径/徽标颜色跟刚才点的链接是同一个色。
+  const depthRail = document.getElementById('depthRail');
+  function renderDepth(note) {
+    const depth = depthOf(note);
+    paintLevel(editor, depth + 1);
+    paintLevel(subCrumb, depth);
+    editorWrap.dataset.depth = String(depth);
+    const had = depthRail.children.length;
+    depthRail.innerHTML = '';
+    for (let i = 1; i <= depth; i++) {
+      const bar = document.createElement('span');
+      bar.className = 'rail-bar' + (i > had ? ' grow' : '');
+      paintLevel(bar, i);
+      depthRail.appendChild(bar);
+    }
   }
 
   // 每篇文本各自的阅读位置（编辑器 scrollTop）+ 最后看的是哪篇。
@@ -1168,9 +1220,10 @@
     editorEmpty.style.display = 'none';
     editorWrap.style.display = 'flex';
     editorHeading.value = note.heading || '';
-    editorHeading.placeholder = note.parentId ? '副页标题' : '标题（留空则用下面正文首行）';
+    editorHeading.placeholder = note.parentId ? '子页面标题' : '标题（留空则用下面正文首行）';
     editor.innerHTML = note.content || '';
     renderCrumb(note);
+    renderDepth(note);
     if (renderedNoteId !== note.id) scheduleViewSave();
     renderedNoteId = note.id;
     renderEditorMeta();
@@ -1439,15 +1492,15 @@
     showCtxMenu(e.clientX, e.clientY, 'text', { range, chkEls, strikeEl, subEl });
   });
 
-  // --- 添加副页 / 进出副页 ------------------------------------------------------
+  // --- 添加子页面 / 进出子页面 ------------------------------------------------------
 
-  // 选中的字原地换成一个副页链接，同时建出一条空的副页 note，标题默认就是
+  // 选中的字原地换成一个子页面链接，同时建出一条空的子页面 note，标题默认就是
   // 这几个字。选区横跨好几行时只取纯文字压成一行——链接是行内的一小块，
   // 不该把几个段落吞进去。
   function addSubPage(range) {
     if (!range) return;
     const parent = getViewNote();
-    if (!parent) return;
+    if (!parent || depthOf(parent) >= MAX_SUB_DEPTH) return;
     const text = range.toString().replace(/\s+/g, ' ').trim();
     if (!text) return;
     const now = Date.now();
@@ -1475,8 +1528,8 @@
     link.addEventListener('animationend', () => link.classList.remove('sub-born'), { once: true });
   }
 
-  // 取消副页：链接拆回普通文字。副页里写过东西的话先问一句，因为副页（连同
-  // 它底下的副页）会一起删掉；空副页直接删，不打扰。
+  // 取消子页面：链接拆回普通文字。子页面里写过东西的话先问一句，因为子页面（连同
+  // 它底下的子页面）会一起删掉；空子页面直接删，不打扰。
   async function removeSubLink(linkEl) {
     const id = linkEl.dataset.sub;
     const sub = state.notes.find((n) => n.id === id);
@@ -1485,8 +1538,8 @@
       const hasStuff = (sub.content || '').trim() !== '' || gone.size > 0;
       if (hasStuff) {
         const ok = await askConfirm({
-          title: '取消副页',
-          sub: `「${computeTitle(sub)}」里的内容${gone.size ? `和它下面的 ${gone.size} 个副页` : ''}会被永久删除，链接文字保留为普通文字。`,
+          title: '取消子页面',
+          sub: `「${computeTitle(sub)}」里的内容${gone.size ? `和它下面的 ${gone.size} 个子页面` : ''}会被永久删除，链接文字保留为普通文字。`,
         });
         if (!ok) return;
       }
@@ -1503,7 +1556,7 @@
   function enterSubPage(linkEl) {
     const id = linkEl.dataset.sub;
     if (!state.notes.some((n) => n.id === id)) {
-      editorMeta.textContent = '这个副页的内容已经找不到了（可能被删过），右键可以取消副页';
+      editorMeta.textContent = '这个子页面的内容已经找不到了（可能被删过），右键可以取消子页面';
       return;
     }
     navigateTo(id, 'in', linkEl);
@@ -1514,7 +1567,7 @@
     if (note && note.parentId) navigateTo(note.parentId, 'out');
   }
 
-  // 正文里点链接＝进副页。链接是 contenteditable=false，点上去不会放光标，
+  // 正文里点链接＝进子页面。链接是 contenteditable=false，点上去不会放光标，
   // 所以这里不用担心"想改字却跳走了"。
   editor.addEventListener('click', (e) => {
     const link = e.target.closest('.sub-link');
@@ -1534,7 +1587,7 @@
     if (e.button === 3 && state.viewId !== state.selectedId) { e.preventDefault(); goBack(); }
   });
 
-  // 翻页动画：进副页像"钻进"链接里——一块发光的玻璃片从链接的位置撑开到
+  // 翻页动画：进子页面像"钻进"链接里——一块发光的玻璃片从链接的位置撑开到
   // 整个编辑区，旧页面朝链接放大淡出，新页面从略小处浮上来；退回则整个反过来，
   // 玻璃片从整页缩回原来那个链接，链接再亮一下。用 WAAPI 而不是挂 CSS 类：
   // 起止矩形要现量，写死在样式表里做不到。
@@ -1554,9 +1607,10 @@
     return true;
   }
 
-  function flyGhost(from, to, dir) {
+  function flyGhost(from, to, dir, lv) {
     const g = document.createElement('div');
     g.className = 'sub-ghost';
+    paintLevel(g, lv);
     document.body.appendChild(g);
     const box = (r) => ({ left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
     const anim = g.animate(dir === 'in'
@@ -1596,7 +1650,7 @@
       editorWrap.style.transformOrigin = linkR ? originOf(linkR) : '50% 30%';
       if (dir === 'in' && linkR) {
         fromLink.classList.add('sub-pressed');
-        flyGhost(linkR, paneBox, 'in');
+        flyGhost(linkR, paneBox, 'in', depthOf(getViewNote()) + 1);
       }
       const out = editorWrap.animate([
         { opacity: 1, transform: 'none', filter: 'blur(0px)' },
@@ -1634,7 +1688,7 @@
       // 它又会把页面钉回透明。
       out.cancel();
       if (backVisible) {
-        flyGhost(paneBox, backR, 'out').finished.then(() => flashLink(backLink));
+        flyGhost(paneBox, backR, 'out', depthOf(getViewNote()) + 1).finished.then(() => flashLink(backLink));
       }
       await inn.finished;
     } finally {
@@ -1806,7 +1860,7 @@
     // double-click's second click is about to land on, which silently
     // breaks the dblclick-to-jump-to-heading gesture. Skip when nothing changes.
     if (id === state.selectedId) {
-      // 人在这篇的副页里时，再点左边这一行＝一路退回顶层。
+      // 人在这篇的子页面里时，再点左边这一行＝一路退回顶层。
       if (state.viewId !== id) navigateTo(id, 'out');
       return;
     }
@@ -1895,7 +1949,7 @@
         if (typeof top === 'number') scrollPos.set(id, top);
       }
     }
-    // 上次停在副页里的话也直接回到那个副页，左边高亮它所属的顶层文本。
+    // 上次停在子页面里的话也直接回到那个子页面，左边高亮它所属的顶层文本。
     const last = settings.lastNoteId && state.notes.find((n) => n.id === settings.lastNoteId);
     if (last) state.selectedId = rootOf(last).id;
     state.viewId = last ? last.id : state.selectedId;
