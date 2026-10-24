@@ -20,8 +20,10 @@
   const HEADING_LABELS = { h1: '最大标题', h2: '中等标题', h3: '小标题' };
   const HEADING_TAGS = { h1: 'H1', h2: 'H2', h3: 'H3' };
 
+  // selectedId 是左边列表里高亮的那篇（永远是顶层文本）；viewId 是编辑器里
+  // 实际正在看/改的那一页——平时跟 selectedId 相同，点进副页后就是副页的 id。
   const state = {
-    notes: [], folders: [], selectedId: null,
+    notes: [], folders: [], selectedId: null, viewId: null,
     settings: { headingKeys: { ...DEFAULT_HEADING_KEYS } },
   };
   let saveTimer = null;
@@ -105,6 +107,67 @@
     return state.notes.find((n) => n.id === state.selectedId) || null;
   }
 
+  // --- 副页 -------------------------------------------------------------------
+  // 副页就是一条带 parentId 的普通 note，跟顶层文本存在同一个 notes 数组里，
+  // 只是不进左边列表。正文里指向它的是一个 <span class="sub-link" data-sub=id>，
+  // contenteditable=false 做成一整块：点它就是进副页，不会把光标放进去改字。
+  // 副页里还能再挂副页，层级完全靠 parentId 往上追。
+
+  function getViewNote() {
+    return state.notes.find((n) => n.id === state.viewId) || getSelectedNote();
+  }
+
+  // 从这一页一路追到顶层文本，返回 [顶层, …, 这一页]。guard 防的是手改数据
+  // 改出环来——那样宁可截断也不能死循环把界面卡死。
+  function chainOf(note) {
+    const chain = [];
+    let n = note;
+    for (let guard = 0; n && guard < 64; guard++) {
+      chain.unshift(n);
+      if (!n.parentId) break;
+      n = state.notes.find((x) => x.id === n.parentId);
+    }
+    return chain;
+  }
+
+  function rootOf(note) {
+    return chainOf(note)[0] || note;
+  }
+
+  // 某一页底下的全部子孙（不含自己），删除父页时一起带走。
+  function descendantIds(id) {
+    const out = new Set();
+    const queue = [id];
+    while (queue.length) {
+      const cur = queue.shift();
+      for (const n of state.notes) {
+        if (n.parentId === cur && !out.has(n.id)) { out.add(n.id); queue.push(n.id); }
+      }
+    }
+    return out;
+  }
+
+  // 父页已经不在了的副页（顶层被收纳区到期清掉之类）一并清走，
+  // 否则它们永远看不见、却一直占着 notes.json。
+  function pruneOrphans() {
+    let changed = false;
+    for (;;) {
+      const ids = new Set(state.notes.map((n) => n.id));
+      const keep = state.notes.filter((n) => !n.parentId || ids.has(n.parentId));
+      if (keep.length === state.notes.length) return changed;
+      state.notes = keep;
+      changed = true;
+    }
+  }
+
+  function touchNote(note) {
+    const now = Date.now();
+    note.updatedAt = now;
+    // 改副页也算改了这篇文本：顶层跟着刷新时间，左边列表才会把它顶上来。
+    const root = rootOf(note);
+    if (root !== note) root.updatedAt = now;
+  }
+
   // --- sidebar list ---------------------------------------------------------
 
   function attachTooltip(el, getText) {
@@ -166,13 +229,19 @@
       // 选区快照（菜单本身会偷走一次 mousedown，靠它而不是靠实时 selection
       // 才不会点到菜单项时选区已经被清掉）；chkEls 是这次要取消的所有勾选项
       // （选区碰到的每一条，加上光标底下那一条），strikeEl 是光标底下的删除线。
-      const { range, chkEls, strikeEl } = id;
+      const { range, chkEls, strikeEl, subEl } = id;
+      if (subEl) {
+        addItem('进入副页', () => enterSubPage(subEl));
+        addItem('取消副页', () => removeSubLink(subEl), true);
+        if (chkEls.length || strikeEl || range) addSep();
+      }
       if (chkEls.length) addItem('取消勾选框', () => chkEls.forEach(unwrapChecklistItem));
       if (strikeEl) addItem('取消划横线', () => unwrapEl(strikeEl));
       if (range) {
         if (chkEls.length || strikeEl) addSep();
         addItem('加勾选框', () => addChecklist(range));
         addItem('划横线', () => wrapRangeWith(range, 'txt-strike'));
+        if (!subEl) addItem('添加副页', () => addSubPage(range));
       }
     } else if (type === 'folder') {
       addItem('在此新建文本', () => createNote(id));
@@ -279,20 +348,26 @@
   function renderList(filter) {
     noteList.innerHTML = '';
     const q = (filter || '').trim().toLowerCase();
-    const match = (n) => {
-      if (!q) return true;
-      const plain = ((n.heading || '') + ' ' + n.content.replace(/<[^>]+>/g, ' ')).toLowerCase();
-      return plain.includes(q);
-    };
+    const textOf = (n) => ((n.heading || '') + ' ' + (n.content || '').replace(/<[^>]+>/g, ' ')).toLowerCase();
+    // 副页不单独上列表，但搜到副页里的字要能把它所在的那篇顶层文本找出来。
+    const childrenOf = new Map();
+    for (const n of state.notes) {
+      if (!n.parentId) continue;
+      if (!childrenOf.has(n.parentId)) childrenOf.set(n.parentId, []);
+      childrenOf.get(n.parentId).push(n);
+    }
+    const subtreeHas = (n, depth = 0) => textOf(n).includes(q)
+      || (depth < 64 && (childrenOf.get(n.id) || []).some((c) => subtreeHas(c, depth + 1)));
+    const match = (n) => !q || subtreeHas(n);
 
-    const sorted = state.notes.slice().sort((a, b) => b.updatedAt - a.updatedAt);
+    const sorted = state.notes.filter((n) => !n.parentId).sort((a, b) => b.updatedAt - a.updatedAt);
     const active = sorted.filter((n) => !n.archived && match(n));
     const archived = sorted.filter((n) => n.archived && match(n));
 
     if (active.length === 0 && archived.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'sb-empty';
-      empty.textContent = state.notes.length === 0 ? '还没有文本' : '没有匹配的结果';
+      empty.textContent = sorted.length === 0 ? '还没有文本' : '没有匹配的结果';
       noteList.appendChild(empty);
       return;
     }
@@ -952,11 +1027,14 @@
     });
     // 弹窗开着的这段时间里，收纳区到期清理可能已经把它删掉了。
     if (!ok || !state.notes.some((n) => n.id === id)) return;
-    state.notes = state.notes.filter((n) => n.id !== id);
+    const gone = descendantIds(id);
+    gone.add(id);
+    state.notes = state.notes.filter((n) => !gone.has(n.id));
     if (state.selectedId === id) {
-      const rest = state.notes.filter((n) => !n.archived).sort((a, b) => b.updatedAt - a.updatedAt);
+      const rest = state.notes.filter((n) => !n.archived && !n.parentId).sort((a, b) => b.updatedAt - a.updatedAt);
       state.selectedId = rest[0] ? rest[0].id : null;
     }
+    if (gone.has(state.viewId)) state.viewId = state.selectedId;
     scheduleSave();
     renderList(searchInput.value);
     renderEditor();
@@ -974,12 +1052,14 @@
       if (typeof n.archivedAt !== 'number') { n.archivedAt = now; return true; }
       return now - n.archivedAt < ARCHIVE_KEEP_MS;
     });
-    if (survivors.length === before) return false;
     state.notes = survivors;
+    pruneOrphans();
+    if (state.notes.length === before) return false;
     if (!state.notes.some((n) => n.id === state.selectedId)) {
-      const rest = state.notes.filter((n) => !n.archived).sort((a, b) => b.updatedAt - a.updatedAt);
+      const rest = state.notes.filter((n) => !n.archived && !n.parentId).sort((a, b) => b.updatedAt - a.updatedAt);
       state.selectedId = rest[0] ? rest[0].id : null;
     }
+    if (!state.notes.some((n) => n.id === state.viewId)) state.viewId = state.selectedId;
     scheduleSave();
     renderList(searchInput.value);
     renderEditor();
@@ -990,9 +1070,38 @@
   // --- editor -----------------------------------------------------------------
 
   function renderEditorMeta() {
-    const note = getSelectedNote();
+    const note = getViewNote();
     if (!note) return;
     editorMeta.textContent = `创建于 ${formatTime(note.createdAt)} · 更新于 ${formatTime(note.updatedAt)}`;
+  }
+
+  // 副页顶上的一条路径：‹ 返回 · 顶层标题 › … › 当前页。顶层文本不显示。
+  // 路径上的每一段都能点，直接跳回那一层。
+  const subCrumb = document.getElementById('subCrumb');
+  function renderCrumb(note) {
+    const chain = chainOf(note);
+    subCrumb.innerHTML = '';
+    subCrumb.style.display = chain.length > 1 ? '' : 'none';
+    if (chain.length < 2) return;
+    const back = document.createElement('button');
+    back.className = 'crumb-back';
+    back.textContent = '‹ 返回';
+    back.title = '回到上一层（Alt+← / 鼠标侧键）';
+    back.addEventListener('click', goBack);
+    subCrumb.appendChild(back);
+    chain.forEach((n, i) => {
+      if (i > 0) {
+        const sep = document.createElement('span');
+        sep.className = 'crumb-sep';
+        sep.textContent = '›';
+        subCrumb.appendChild(sep);
+      }
+      const seg = document.createElement('span');
+      seg.className = 'crumb-seg' + (i === chain.length - 1 ? ' cur' : '');
+      seg.textContent = computeTitle(n);
+      if (i < chain.length - 1) seg.addEventListener('click', () => navigateTo(n.id, 'out'));
+      subCrumb.appendChild(seg);
+    });
   }
 
   // 每篇文本各自的阅读位置（编辑器 scrollTop）+ 最后看的是哪篇。
@@ -1049,7 +1158,7 @@
     if (renderedNoteId && !restoringScroll && editorWrap.style.display !== 'none') {
       scrollPos.set(renderedNoteId, editor.scrollTop);
     }
-    const note = getSelectedNote();
+    const note = getViewNote();
     if (!note) {
       editorEmpty.style.display = 'flex';
       editorWrap.style.display = 'none';
@@ -1059,7 +1168,9 @@
     editorEmpty.style.display = 'none';
     editorWrap.style.display = 'flex';
     editorHeading.value = note.heading || '';
+    editorHeading.placeholder = note.parentId ? '副页标题' : '标题（留空则用下面正文首行）';
     editor.innerHTML = note.content || '';
+    renderCrumb(note);
     if (renderedNoteId !== note.id) scheduleViewSave();
     renderedNoteId = note.id;
     renderEditorMeta();
@@ -1067,17 +1178,22 @@
   }
 
   function handleHeadingInput() {
-    const note = getSelectedNote();
+    const note = getViewNote();
     if (!note) return;
     note.heading = editorHeading.value;
-    note.updatedAt = Date.now();
+    touchNote(note);
+    if (note.parentId) {
+      // 路径条最后一段跟着改名；正文里那个链接字不动——它是父页自己的文字。
+      const cur = subCrumb.querySelector('.crumb-seg.cur');
+      if (cur) cur.textContent = computeTitle(note);
+    }
     renderList(searchInput.value);
     renderEditorMeta();
     scheduleSave();
   }
 
   function handleEditorInput() {
-    const note = getSelectedNote();
+    const note = getViewNote();
     if (!note) return;
     // Chromium's contenteditable often leaves a stray <br> behind after the
     // last character is deleted, which breaks the :empty placeholder and
@@ -1086,7 +1202,7 @@
       editor.innerHTML = '';
     }
     note.content = editor.innerHTML;
-    note.updatedAt = Date.now();
+    touchNote(note);
     renderList(searchInput.value);
     renderEditorMeta();
     scheduleSave();
@@ -1115,6 +1231,154 @@
   // 标题回车＝换到正文，跟"第一行是标题、后面才是正文"的心智模型对上。
   editorHeading.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); editor.focus(); }
+  });
+
+  // --- 序号接龙：一行以 "1." 开头，回车后下一行自动带上 "2."；在空的一条上再回车
+  // 就收尾。删掉其中一行，同一串的序号自动从 1 重排。
+  // "行"按屏幕上看到的算：<br> 和块级元素（<div>/<p>/标题…）都是分界，
+  // 跟加勾选框那边拆行的规则一致。
+
+  const NUM_RE = /^(\d+)\.(?!\d)(\s*)/; // "3.5" 这种小数不算序号
+  const LINE_BLOCK_TAGS = new Set(['DIV', 'P', 'H1', 'H2', 'H3', 'LI']);
+  let numberingBusy = false; // 回车接龙自己发的 execCommand 也会触发 input，期间不要重排
+
+  // 把正文拆成行。每行记下它的文字节点、拼起来的文字、有没有图片，以及行首在
+  // DOM 里的位置（用来判断光标落在哪一行）。空行也算一行——空行是接龙的终点。
+  function collectLines() {
+    const lines = [];
+    let cur;
+    const begin = (node, offset) => { cur = { texts: [], open: false, hasImg: false, node, offset }; };
+    const push = () => lines.push(cur);
+    const indexOf = (n) => Array.prototype.indexOf.call(n.parentNode.childNodes, n);
+    const walk = (parent) => {
+      for (const n of Array.from(parent.childNodes)) {
+        if (n.nodeType === 3) {
+          if (n.data) { cur.texts.push(n); cur.open = true; }
+        } else if (n.nodeType !== 1 || n.contentEditable === 'false') {
+          continue;
+        } else if (n.tagName === 'BR') {
+          push();
+          begin(n.parentNode, indexOf(n) + 1);
+        } else if (n.tagName === 'IMG') {
+          cur.open = true;
+          cur.hasImg = true;
+        } else if (LINE_BLOCK_TAGS.has(n.tagName)) {
+          if (cur.open) push();
+          begin(n, 0);
+          walk(n);
+          if (cur.open) push();
+          begin(parent, indexOf(n) + 1);
+        } else {
+          walk(n);
+        }
+      }
+    };
+    begin(editor, 0);
+    walk(editor);
+    if (cur.open) push();
+    for (const l of lines) l.text = l.texts.map((t) => t.data).join('');
+    return lines;
+  }
+
+  // 光标所在行 = 行首不晚于光标的最后一行。
+  function lineIndexAt(lines, node, offset) {
+    const r = document.createRange();
+    r.setStart(node, offset);
+    let idx = -1;
+    lines.forEach((l, i) => { if (r.comparePoint(l.node, l.offset) <= 0) idx = i; });
+    return idx;
+  }
+
+  // 行内第 n 个字符对应到哪个文字节点的哪个偏移。
+  function pointInLine(line, n) {
+    for (const t of line.texts) {
+      if (n <= t.data.length) return [t, n];
+      n -= t.data.length;
+    }
+    const last = line.texts[line.texts.length - 1];
+    return last ? [last, last.data.length] : [line.node, line.offset];
+  }
+
+  // 把光标附近（所在行和上下各一行）碰到的每一串连续序号行重排成 1、2、3…
+  // 直接改文字节点的 data，光标如果正好在被改的节点里，按位数变化挪一下。
+  function renumberAroundCaret() {
+    const sel = window.getSelection();
+    if (!sel.rangeCount || !editor.contains(sel.focusNode)) return;
+    const lines = collectLines();
+    const idx = lineIndexAt(lines, sel.focusNode, sel.focusOffset);
+    const isNum = (i) => !!lines[i] && NUM_RE.test(lines[i].text);
+    let { anchorNode, anchorOffset, focusNode, focusOffset } = sel;
+    let moved = false;
+    const done = new Set();
+    for (const i of [idx - 1, idx, idx + 1]) {
+      if (!isNum(i) || done.has(i)) continue;
+      let k = i;
+      while (isNum(k - 1)) k--;
+      for (let n = 1; isNum(k); k++, n++) {
+        done.add(k);
+        const old = lines[k].text.match(NUM_RE)[1];
+        const t = lines[k].texts[0];
+        if (Number(old) === n || !t.data.startsWith(old)) continue;
+        const neu = String(n);
+        t.data = neu + t.data.slice(old.length);
+        const fix = (node, off) => {
+          if (node !== t) return off;
+          moved = true;
+          return off >= old.length ? off + neu.length - old.length : Math.min(off, neu.length);
+        };
+        anchorOffset = fix(anchorNode, anchorOffset);
+        focusOffset = fix(focusNode, focusOffset);
+      }
+    }
+    if (moved) sel.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+  }
+
+  editor.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+    const sel = window.getSelection();
+    if (!sel.rangeCount || !sel.isCollapsed || !editor.contains(sel.anchorNode)) return;
+    const anchorEl = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+    if (anchorEl.closest('.chk-item')) return; // 勾选项有自己的结构，不掺和
+    const lines = collectLines();
+    const idx = lineIndexAt(lines, sel.anchorNode, sel.anchorOffset);
+    const line = lines[idx];
+    const m = line && line.text.match(NUM_RE);
+    if (!m) return;
+    // 光标在序号前面（行首）回车＝普通回车，整行往下推，不接龙。
+    const before = document.createRange();
+    before.setStart(line.node, line.offset);
+    before.setEnd(sel.anchorNode, sel.anchorOffset);
+    if (before.toString().length < m[0].length) return;
+
+    e.preventDefault();
+    const emptyItem = !line.hasImg && !line.text.slice(m[0].length).trim();
+    const inChain = idx > 0 && NUM_RE.test(lines[idx - 1].text);
+    numberingBusy = true;
+    try {
+      if (emptyItem && inChain) {
+        // 接龙里的空条目再回车＝收尾：把 "3. " 擦掉，留下一个空行。
+        const [sn, so] = pointInLine(line, 0);
+        const [en, eo] = pointInLine(line, line.text.length);
+        sel.setBaseAndExtent(sn, so, en, eo);
+        document.execCommand('delete');
+      } else {
+        // 序号后面的空白照抄上一行，用户敲的是 "1.   " 新行就是 "2.   "。
+        document.execCommand('insertParagraph');
+        document.execCommand('insertText', false, `${Number(m[1]) + 1}.${m[2] || ' '}`);
+      }
+    } finally {
+      numberingBusy = false;
+    }
+    renumberAroundCaret(); // 从中间插一条，后面的序号要跟着往后顺
+    handleEditorInput();
+  });
+
+  // 删除（退格/Delete/剪切）和撤销重做之后重排序号。打字不重排——用户手敲
+  // "5." 的时候不该被改成别的。这个监听要排在 handleEditorInput 前面，存盘
+  // 存的才是重排后的样子。
+  editor.addEventListener('input', (e) => {
+    if (numberingBusy) return;
+    if (/^(delete|historyUndo|historyRedo)/.test(e.inputType || '')) renumberAroundCaret();
   });
 
   editor.addEventListener('input', handleEditorInput);
@@ -1168,11 +1432,216 @@
       : [];
     const hitChk = e.target.closest('.chk-item');
     if (hitChk && !chkEls.includes(hitChk)) chkEls.push(hitChk);
-    if (!chkEls.length && !strikeEl && !hasSelection) return;
+    const subEl = e.target.closest('.sub-link');
+    if (!chkEls.length && !strikeEl && !hasSelection && !subEl) return;
     e.preventDefault();
     e.stopPropagation();
-    showCtxMenu(e.clientX, e.clientY, 'text', { range, chkEls, strikeEl });
+    showCtxMenu(e.clientX, e.clientY, 'text', { range, chkEls, strikeEl, subEl });
   });
+
+  // --- 添加副页 / 进出副页 ------------------------------------------------------
+
+  // 选中的字原地换成一个副页链接，同时建出一条空的副页 note，标题默认就是
+  // 这几个字。选区横跨好几行时只取纯文字压成一行——链接是行内的一小块，
+  // 不该把几个段落吞进去。
+  function addSubPage(range) {
+    if (!range) return;
+    const parent = getViewNote();
+    if (!parent) return;
+    const text = range.toString().replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    const now = Date.now();
+    const sub = {
+      id: crypto.randomUUID(),
+      parentId: parent.id,
+      heading: text.slice(0, 200),
+      content: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+    state.notes.push(sub);
+
+    const link = document.createElement('span');
+    link.className = 'sub-link';
+    link.dataset.sub = sub.id;
+    link.contentEditable = 'false';
+    link.textContent = text;
+    range.deleteContents();
+    range.insertNode(link);
+    handleEditorInput();
+    // 刚变成链接的那一下闪一次，让人看见它"活"了。只是动画类，不存盘
+    // （handleEditorInput 已经在挂类之前把 HTML 存走了）。
+    link.classList.add('sub-born');
+    link.addEventListener('animationend', () => link.classList.remove('sub-born'), { once: true });
+  }
+
+  // 取消副页：链接拆回普通文字。副页里写过东西的话先问一句，因为副页（连同
+  // 它底下的副页）会一起删掉；空副页直接删，不打扰。
+  async function removeSubLink(linkEl) {
+    const id = linkEl.dataset.sub;
+    const sub = state.notes.find((n) => n.id === id);
+    const gone = sub ? descendantIds(id) : new Set();
+    if (sub) {
+      const hasStuff = (sub.content || '').trim() !== '' || gone.size > 0;
+      if (hasStuff) {
+        const ok = await askConfirm({
+          title: '取消副页',
+          sub: `「${computeTitle(sub)}」里的内容${gone.size ? `和它下面的 ${gone.size} 个副页` : ''}会被永久删除，链接文字保留为普通文字。`,
+        });
+        if (!ok) return;
+      }
+      gone.add(id);
+      state.notes = state.notes.filter((n) => !gone.has(n.id));
+    }
+    if (linkEl.isConnected) {
+      linkEl.replaceWith(document.createTextNode(linkEl.textContent));
+      editor.normalize();
+    }
+    handleEditorInput();
+  }
+
+  function enterSubPage(linkEl) {
+    const id = linkEl.dataset.sub;
+    if (!state.notes.some((n) => n.id === id)) {
+      editorMeta.textContent = '这个副页的内容已经找不到了（可能被删过），右键可以取消副页';
+      return;
+    }
+    navigateTo(id, 'in', linkEl);
+  }
+
+  function goBack() {
+    const note = getViewNote();
+    if (note && note.parentId) navigateTo(note.parentId, 'out');
+  }
+
+  // 正文里点链接＝进副页。链接是 contenteditable=false，点上去不会放光标，
+  // 所以这里不用担心"想改字却跳走了"。
+  editor.addEventListener('click', (e) => {
+    const link = e.target.closest('.sub-link');
+    if (!link || e.button !== 0) return;
+    e.preventDefault();
+    enterSubPage(link);
+  });
+
+  // Alt+← 和鼠标侧键（后退键）都能退回上一层，跟浏览器的后退一个手感。
+  document.addEventListener('keydown', (e) => {
+    if (e.altKey && e.key === 'ArrowLeft' && state.viewId !== state.selectedId) {
+      e.preventDefault();
+      goBack();
+    }
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 3 && state.viewId !== state.selectedId) { e.preventDefault(); goBack(); }
+  });
+
+  // 翻页动画：进副页像"钻进"链接里——一块发光的玻璃片从链接的位置撑开到
+  // 整个编辑区，旧页面朝链接放大淡出，新页面从略小处浮上来；退回则整个反过来，
+  // 玻璃片从整页缩回原来那个链接，链接再亮一下。用 WAAPI 而不是挂 CSS 类：
+  // 起止矩形要现量，写死在样式表里做不到。
+  const editorPane = document.getElementById('editorPane');
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let navBusy = false;
+
+  function setView(id) {
+    const target = state.notes.find((n) => n.id === id);
+    if (!target) return false;
+    const root = rootOf(target);
+    const rootChanged = root.id !== state.selectedId;
+    state.selectedId = root.id;
+    state.viewId = target.id;
+    if (rootChanged) renderList(searchInput.value);
+    renderEditor();
+    return true;
+  }
+
+  function flyGhost(from, to, dir) {
+    const g = document.createElement('div');
+    g.className = 'sub-ghost';
+    document.body.appendChild(g);
+    const box = (r) => ({ left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    const anim = g.animate(dir === 'in'
+      ? [
+        { ...box(from), opacity: 0.95, borderRadius: '6px' },
+        { opacity: 0.7, offset: 0.6 },
+        { ...box(to), opacity: 0, borderRadius: '14px' },
+      ]
+      : [
+        { ...box(from), opacity: 0, borderRadius: '14px' },
+        { opacity: 0.7, offset: 0.4 },
+        { ...box(to), opacity: 0.9, borderRadius: '6px' },
+      ], { duration: dir === 'in' ? 420 : 380, easing: 'cubic-bezier(.22,.8,.25,1)', fill: 'forwards' });
+    anim.finished.finally(() => g.remove());
+    return anim;
+  }
+
+  function flashLink(link) {
+    if (!link) return;
+    link.classList.remove('sub-born');
+    void link.offsetWidth;
+    link.classList.add('sub-born');
+    link.addEventListener('animationend', () => link.classList.remove('sub-born'), { once: true });
+  }
+
+  async function navigateTo(id, dir, fromLink) {
+    if (navBusy || id === state.viewId) return;
+    const fromId = state.viewId;
+    if (reduceMotion.matches || editorWrap.style.display === 'none') { setView(id); return; }
+    navBusy = true;
+    try {
+      const pane = editorPane.getBoundingClientRect();
+      const paneBox = { left: pane.left + 8, top: pane.top + 8, width: pane.width - 16, height: pane.height - 16 };
+      const originOf = (r) => `${r.left + r.width / 2 - pane.left}px ${r.top + r.height / 2 - pane.top}px`;
+
+      const linkR = fromLink ? fromLink.getBoundingClientRect() : null;
+      editorWrap.style.transformOrigin = linkR ? originOf(linkR) : '50% 30%';
+      if (dir === 'in' && linkR) {
+        fromLink.classList.add('sub-pressed');
+        flyGhost(linkR, paneBox, 'in');
+      }
+      const out = editorWrap.animate([
+        { opacity: 1, transform: 'none', filter: 'blur(0px)' },
+        dir === 'in'
+          ? { opacity: 0, transform: 'scale(1.06)', filter: 'blur(6px)' }
+          : { opacity: 0, transform: 'scale(.95) translateY(10px)', filter: 'blur(6px)' },
+      ], { duration: 190, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
+      await out.finished;
+
+      setView(id);
+
+      // 退回时新（父）页面里找到刚才进去的那个链接，玻璃片缩回它身上。
+      let backLink = null;
+      if (dir === 'out') {
+        backLink = editor.querySelector(`.sub-link[data-sub="${fromId}"]`);
+        // 跳了好几层回来时，链接指向的是路径上的下一层，不一定是 fromId 本身。
+        if (!backLink) {
+          const chain = chainOf(state.notes.find((n) => n.id === fromId));
+          const idx = chain.findIndex((n) => n.id === id);
+          const next = idx >= 0 ? chain[idx + 1] : null;
+          if (next) backLink = editor.querySelector(`.sub-link[data-sub="${next.id}"]`);
+        }
+      }
+      const backR = backLink ? backLink.getBoundingClientRect() : null;
+      const backVisible = backR && backR.bottom > pane.top && backR.top < pane.bottom;
+      editorWrap.style.transformOrigin = backVisible ? originOf(backR) : '50% 30%';
+
+      const inn = editorWrap.animate([
+        dir === 'in'
+          ? { opacity: 0, transform: 'scale(.94) translateY(14px)', filter: 'blur(6px)' }
+          : { opacity: 0, transform: 'scale(1.05)', filter: 'blur(6px)' },
+        { opacity: 1, transform: 'none', filter: 'blur(0px)' },
+      ], { duration: 320, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      // out 的 fill:forwards 必须在 inn 起跑的同一拍撤掉，否则 inn 播完后
+      // 它又会把页面钉回透明。
+      out.cancel();
+      if (backVisible) {
+        flyGhost(paneBox, backR, 'out').finished.then(() => flashLink(backLink));
+      }
+      await inn.finished;
+    } finally {
+      editorWrap.style.transformOrigin = '';
+      navBusy = false;
+    }
+  }
 
   // 划横线是往选区外面套一层 <span>。大多数选区能直接 surroundContents；
   // 一旦选区横跨了元素边界（比如挑了半张图片外加一段文字），它会抛异常，
@@ -1336,8 +1805,13 @@
     // click of an already-selected note — including the very node a
     // double-click's second click is about to land on, which silently
     // breaks the dblclick-to-jump-to-heading gesture. Skip when nothing changes.
-    if (id === state.selectedId) return;
+    if (id === state.selectedId) {
+      // 人在这篇的副页里时，再点左边这一行＝一路退回顶层。
+      if (state.viewId !== id) navigateTo(id, 'out');
+      return;
+    }
     state.selectedId = id;
+    state.viewId = id;
     renderList(searchInput.value);
     renderEditor();
   }
@@ -1360,6 +1834,7 @@
     }
     state.notes.unshift(note);
     state.selectedId = note.id;
+    state.viewId = note.id;
     scheduleSave();
     renderList(searchInput.value);
     renderEditor();
@@ -1412,7 +1887,7 @@
     if (migrated) scheduleSave();
     // 默认选中最近改过的**未收纳**条目：收纳区是准备丢掉的东西，
     // 一开程序就停在那上面不合理。
-    const first = state.notes.filter((n) => !n.archived).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    const first = state.notes.filter((n) => !n.archived && !n.parentId).sort((a, b) => b.updatedAt - a.updatedAt)[0];
     if (first) state.selectedId = first.id;
     // 上次关掉时停在哪篇、每篇滚到哪，原样接上；那篇已经不在了就退回上面的默认。
     if (settings.scrollPos && typeof settings.scrollPos === 'object') {
@@ -1420,9 +1895,10 @@
         if (typeof top === 'number') scrollPos.set(id, top);
       }
     }
-    if (settings.lastNoteId && state.notes.some((n) => n.id === settings.lastNoteId)) {
-      state.selectedId = settings.lastNoteId;
-    }
+    // 上次停在副页里的话也直接回到那个副页，左边高亮它所属的顶层文本。
+    const last = settings.lastNoteId && state.notes.find((n) => n.id === settings.lastNoteId);
+    if (last) state.selectedId = rootOf(last).id;
+    state.viewId = last ? last.id : state.selectedId;
     renderList('');
     renderEditor();
     // 开机扫一次过期的收纳条目。放在首次渲染之后，这样即便清理动作
