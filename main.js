@@ -220,6 +220,16 @@ function setAffinity(win, value) {
 const AFFINITY_SETTLE_MS = 30;
 // 两次截屏的最小间隔。焦点来回切换时不能每次都去开一次"排除窗口"。
 const SNAPSHOT_THROTTLE_MS = 3000;
+// 背景来源（2026-10-03，跟 Claude Code 同步）：
+//   'wallpaper' —— 按系统壁纸设置重新拼出这块屏的纯壁纸（wallpaper-bg.js）：
+//                  身后的窗口、桌面图标都不出现；也不截屏，所以没有排除窗口期。
+//   'screen'    —— 原来的 desktopCapturer 截屏，代码原样保留；
+//                  设环境变量 GLASS_BG_SOURCE=screen 切回去。
+const BG_SOURCE = process.env.GLASS_BG_SOURCE === 'screen' ? 'screen' : 'wallpaper';
+const wallpaperBg = require('./wallpaper-bg');
+// 壁纸模式：上次发出去的那张图的指纹，和正在合成的这张的指纹。见 wallpaper-bg.js 的 virtualKey()。
+let wpLastKey = '';
+let wpPendingKey = '';
 // 获得焦点后先停留这么久再截。用户连续按截图热键时，我们的排除窗口最可能
 // 撞上的就是焦点刚回来的那一刻；等一下能把它挪出那个时刻，而且期间只要
 // 再失焦一次，计时器就被取消，通常根本不会触发。
@@ -246,6 +256,22 @@ function currentDisplay() {
 }
 
 async function doCapture() {
+  // 壁纸模式：合成而不是截屏，下面那套排除/恢复全部用不上。
+  if (BG_SOURCE === 'wallpaper') {
+    try {
+      // 一张贴图覆盖**所有屏幕**，按窗口在整个桌面上的物理位置去采样
+      // （见 geometry()）：放副屏、拖着跨屏、横跨两块屏都对，跨屏也不用重拼。
+      // displayId 固定 'virtual'，渲染层的「图属于当前屏」检查因此永远成立。
+      // getVirtual()：按壁纸指纹缓存（内存 + 几个玻璃软件共用的磁盘缓存），
+      // 只有壁纸或屏幕布局真的变了才重新合成。
+      const v = wallpaperBg.getVirtual();
+      wpPendingKey = v.key;
+      return { dataURL: v.dataURL, texW: v.rect.width, texH: v.rect.height, displayId: 'virtual' };
+    } catch (err) {
+      logError('composeWallpaper', err);
+      return null;
+    }
+  }
   const excludable = !!setWindowDisplayAffinity && win && !win.isDestroyed() && win.isVisible();
   let excluded = false;
   try {
@@ -296,11 +322,22 @@ async function doCapture() {
 // 也只该付出一次排除窗口的代价。
 function requestSnapshot(reason) {
   if (!win || win.isDestroyed()) return;
-  if (remoteMode) return;
+  // 远程会话只挡截屏：壁纸是静态的一张图，发一次就不会再变，远程下照样给。
+  if (remoteMode && BG_SOURCE !== 'wallpaper') return;
   if (snapshotInFlight) return;
+  // 壁纸模式：焦点/身后窗口/心跳/跨屏这些触发照旧会来，但贴图已经覆盖整个
+  // 桌面，只有壁纸本身和屏幕布局要紧——都没变就跳过。首次加载、手动刷新放行
+  // （渲染层可能刚丢了纹理）；屏幕变了但指纹没变不用重发，屏幕矩形本来就在指纹里。
+  if (BG_SOURCE === 'wallpaper' && !/^(first-load|manual)/.test(reason)) {
+    let key = '';
+    try { key = wallpaperBg.virtualKey(); } catch {}
+    if (key && key === wpLastKey) return;
+  }
 
+  // 壁纸模式不节流：没有排除窗口期要保护，重复已经被上面的指纹挡住了；
+  // 节流只会让「刚发完图渲染层就重载」那次多显示最多 3 秒纯色。
   const since = Date.now() - snapLastAt;
-  if (since < SNAPSHOT_THROTTLE_MS) {
+  if (BG_SOURCE !== 'wallpaper' && since < SNAPSHOT_THROTTLE_MS) {
     // 不是丢弃而是推迟：真正变化的画面不能因为来得太密就永远看不到。
     if (!snapThrottleTimer) {
       snapThrottleTimer = setTimeout(() => {
@@ -321,8 +358,9 @@ function requestSnapshot(reason) {
     if (snap) snapLastHash = hash;
     if (snap && win && !win.isDestroyed()) {
       lastSnap = { displayId: snap.displayId, texW: snap.texW, texH: snap.texH };
+      if (BG_SOURCE === 'wallpaper') wpLastKey = wpPendingKey;
       win.webContents.send('glass:snapshot', snap);
-      win.webContents.send('glass:geometry', geometry());
+      pushGeometry();
     }
   }).finally(() => { snapshotInFlight = null; });
 }
@@ -333,9 +371,29 @@ function requestSnapshot(reason) {
 // 把另一块屏的偏移也算进去。
 function geometry() {
   if (!win || win.isDestroyed()) return null;
+  // 最小化时系统把窗口挪到 (-32000,-32000)、尺寸 0×0。把这个推给渲染层，shader
+  // 就按屏幕外的位置去采样，被 CLAMP 到壁纸边缘像素——整窗一片纯色；还原时又
+  // 不一定有 move 事件把正确位置补回来，于是一直纯色到下次别的推送（失焦兜底）。
+  // 所以最小化/隐藏期间不给几何，渲染层继续用最小化前那份。
+  if (win.isMinimized() || !win.isVisible()) return null;
   const b = win.getContentBounds();
   const d = currentDisplay();
   const sf = d.scaleFactor;
+  // 壁纸模式：贴图是整个虚拟桌面，winPos 取窗口相对桌面原点的物理坐标。
+  if (BG_SOURCE === 'wallpaper') {
+    const v = wallpaperBg.winPosInVirtual(win, b);
+    return {
+      winPos: v.winPos,
+      winSize: [Math.round(b.width * sf), Math.round(b.height * sf)],
+      scaleFactor: sf,
+      displayId: 'virtual',
+      snapDisplayId: lastSnap.displayId,
+      texSize: [lastSnap.texW, lastSnap.texH],
+      maximized: win.isMaximized(),
+      // 壁纸贴图不会因为远程而过期，渲染层不必把它当不可信降级成纯色。
+      remote: false,
+    };
+  }
   return {
     // 窗口客户区左上角相对该屏原点的物理像素偏移
     winPos: [Math.round((b.x - d.bounds.x) * sf), Math.round((b.y - d.bounds.y) * sf)],
@@ -498,6 +556,18 @@ function watchBehind() {
 const HB_INTERVAL_MS = 30000;
 const HB_IDLE_MIN_S = 2;
 const HB_IDLE_MAX_S = 300;
+// 壁纸模式专用：用户换了壁纸（或 Bing/轮播自动换）时刷新。轮询指纹不到 1ms、
+// 不截任何东西，间隔短一点也没成本。
+function watchWallpaper() {
+  if (BG_SOURCE !== 'wallpaper') return;
+  setInterval(() => {
+    if (!win || win.isDestroyed() || snapshotInFlight || !wpLastKey) return;
+    let key = '';
+    try { key = wallpaperBg.virtualKey(); } catch { return; }
+    if (key && key !== wpLastKey) requestSnapshot('wallpaper-change');
+  }, 3000);
+}
+
 function watchHeartbeat() {
   setInterval(() => {
     if (!win || win.isDestroyed() || remoteMode || !win.isVisible() || win.isMinimized()) return;
@@ -606,6 +676,13 @@ function createWindow() {
 
   win.on('resize', () => { rememberBounds(); pushGeometry(); });
   win.on('move', () => { rememberBounds(); pushGeometry(); });
+  // 还原/重新显示/拿到焦点时补推几何：从最小化还原时 move 事件可能在窗口还处于
+  // 最小化状态时就发完了，那一次被 geometry() 挡掉，这里补上。窗口矩形要一两帧才
+  // 落定，所以隔一会儿再推一次。
+  const settleGeometry = () => { pushGeometry(); setTimeout(pushGeometry, 60); setTimeout(pushGeometry, 300); };
+  win.on('restore', settleGeometry);
+  win.on('show', settleGeometry);
+  win.on('focus', settleGeometry);
   win.on('maximize', () => pushGeometry());
   win.on('unmaximize', () => pushGeometry());
   win.on('close', () => {
@@ -639,7 +716,9 @@ function createWindow() {
   win.webContents.on('did-finish-load', () => {
     lastDisplayId = currentDisplay().id;
     // 首帧要尽快有背景，不走 FOCUS_DWELL 的等待。
-    setTimeout(() => requestSnapshot('first-load'), 300);
+    // 壁纸模式立刻发（多半直接读缓存）：这里每拖一毫秒，玻璃就多显示一毫秒纯色兜底。
+    if (BG_SOURCE === 'wallpaper') requestSnapshot('first-load');
+    else setTimeout(() => requestSnapshot('first-load'), 300);
   });
 
   win.on('closed', () => { win = null; });
@@ -662,6 +741,18 @@ ipcMain.handle('settings:save', (_e, patch) => { saveSettings(patch); return tru
 ipcMain.handle('glass:geometry', () => geometry());
 // 编辑器里的图片右键「复制图片」：渲染进程只有 data URL，写系统剪贴板
 // 得在主进程用 nativeImage 转一下，粘到微信/Word 等外部程序才认图片。
+// 右键菜单「粘贴 / 粘贴为纯文本」用：菜单项是点出来的，没有 paste 事件可拿
+// clipboardData，只能找主进程要。图片只在没有文字时才转 dataURL，省得每次都编码。
+ipcMain.handle('clip:read', () => {
+  const text = clipboard.readText();
+  const html = clipboard.readHTML();
+  let image = null;
+  if (!text && !html) {
+    const img = clipboard.readImage();
+    if (!img.isEmpty()) image = img.toDataURL();
+  }
+  return { text, html, image };
+});
 ipcMain.handle('clip:writeImage', (_e, dataUrl) => {
   const img = nativeImage.createFromDataURL(dataUrl);
   if (img.isEmpty()) return false;
@@ -695,6 +786,7 @@ app.whenReady().then(() => {
   watchForeground();
   watchBehind();
   watchHeartbeat();
+  watchWallpaper();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

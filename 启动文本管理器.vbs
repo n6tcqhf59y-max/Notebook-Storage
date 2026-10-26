@@ -4,7 +4,10 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh  = CreateObject("WScript.Shell")
 
 appDir  = fso.GetParentFolderName(WScript.ScriptFullName)
-elecExe = appDir & "\node_modules\electron\dist\electron.exe"
+' Jot.exe = electron.exe rebranded by scripts/brand-dev-exe.js (Task Manager shows the app icon/name
+' instead of "Electron"). Fall back to the stock binary if branding never ran.
+elecExe = appDir & "\node_modules\electron\dist\Jot.exe"
+If Not fso.FileExists(elecExe) Then elecExe = appDir & "\node_modules\electron\dist\electron.exe"
 
 If Not fso.FileExists(elecExe) Then
     MsgBox "electron.exe not found. Run 'npm install' in the project folder first." & vbCrLf & elecExe, 48, "Launch failed"

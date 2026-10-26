@@ -606,8 +606,52 @@
   .editor h2 { margin: 12px 0 6px; font-size: calc(19px * var(--fontScale)); font-weight: 700; line-height: 1.35; }
   .editor h3 { margin: 10px 0 5px; font-size: calc(16px * var(--fontScale)); font-weight: 700; line-height: 1.4; }
 
+  /* Ctrl+V 带格式粘进来的结构：列表、引用、表格、分隔线、行内代码、高亮。
+     粘贴时已经把外来的字体/字号/底色洗掉了，这里给它们配上跟玻璃界面
+     一致的样子。 */
+  .editor ul, .editor ol { margin: 4px 0; padding-left: 1.6em; }
+  .editor li { margin: 2px 0; }
+  .editor li::marker { color: rgba(255,255,255,0.5); }
+  .editor blockquote {
+    margin: 8px 0; padding: 4px 0 4px 14px;
+    border-left: 3px solid rgba(255,255,255,0.22); color: rgba(255,255,255,0.72);
+  }
+  .editor hr { border: 0; height: 1px; margin: 12px 0; background: rgba(255,255,255,0.16); }
+  .editor code {
+    padding: 1px 5px; border-radius: 5px; font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: .92em; background: rgba(255,255,255,0.09);
+  }
+  .editor pre:not(.code-box) {
+    margin: 8px 0; padding: 10px 12px; border-radius: 8px; white-space: pre-wrap;
+    font-family: Consolas, "Cascadia Mono", monospace; font-size: .92em; background: rgba(0,0,0,0.22);
+  }
+  .editor mark { color: inherit; background: rgba(255, 214, 102, 0.28); border-radius: 3px; padding: 0 2px; }
+  .editor table { border-collapse: collapse; margin: 8px 0; max-width: 100%; }
+  .editor td, .editor th {
+    border: 1px solid rgba(255,255,255,0.16); padding: 5px 10px; vertical-align: top; text-align: left;
+  }
+  .editor th { font-weight: 700; background: rgba(255,255,255,0.06); }
+
   /* 右键菜单里「划横线」套上的行内样式。 */
   .editor .txt-strike { text-decoration: line-through; text-decoration-thickness: 1.5px; text-decoration-color: rgba(255,138,128,0.85); }
+
+  /* 右键「放进框里 / 插入一个框」：原样保留空格换行的一块圆角框，代码文字都能放。
+     .code-pop 是插入那一下的淡入上浮，JS 播完就摘，不存盘。 */
+  .editor .code-box {
+    margin: 8px 0; padding: 10px 12px;
+    /* 跟正文同一套字体字号——框里放的不一定是代码，也常是一段文字。 */
+    font-family: inherit; font-size: inherit; line-height: inherit;
+    white-space: pre-wrap; word-break: break-word; tab-size: 2;
+    color: rgba(235,240,245,0.92);
+    background: rgba(0,0,0,0.22);
+    border: 1px solid rgba(255,255,255,0.12); border-radius: 8px;
+    transition: border-color .2s ease, background .2s ease;
+  }
+  .editor .code-box.code-pop { animation: codePop .28s cubic-bezier(.2,.8,.3,1); }
+  @keyframes codePop {
+    from { opacity: 0; transform: translateY(4px) scale(.985); }
+    to { opacity: 1; transform: none; }
+  }
 
   /* 右键「加勾选框」：选中的每一行拆成一个 .chk-item，方框在前、文字在后，
      跟待办清单一个样子。方框是个 contenteditable=false 的 span 而不是真的
@@ -674,28 +718,46 @@
     --lv5: 255, 140, 184;   /* 粉 */
   }
 
-  /* 正文里的子页面链接：层级色、加粗、底下一道实线、右上角一个 ↗，
-     一眼就看得出能点。contenteditable=false 的整块，hover 时底色和光晕变亮。
+  /* 正文里的子页面链接：层级色、加粗、底下一道实线，后面紧跟一个 ↗ 小按钮。
+     链接文字是普通可编辑的 span（光标能进去改字，改出来的字还是链接），
+     进入子页面靠点 ↗（.sub-go，contenteditable=false）或 Ctrl+点文字。
      颜色是"点进去那一层"的颜色——#editor 上挂着 --lc。 */
   .editor .sub-link {
     color: rgb(var(--lc)); font-weight: 650;
-    padding: 0 3px; margin: 0 1px; border-radius: 5px;
+    padding: 0 3px; margin-left: 1px; border-radius: 5px;
     background: rgba(var(--lc), 0.13);
     border-bottom: 1.5px solid rgba(var(--lc), 0.65);
+    transition: background .18s ease, color .18s ease;
+  }
+  .editor .sub-link:hover { background: rgba(var(--lc), 0.2); }
+  /* 「进入 ↗」按钮：实心层级色胶囊、深色字、带一圈光晕，跟正文一眼分得开。
+     悬停时抬起来、光晕变大、箭头往右上弹；按下去缩一下。文字用 ::before 画，
+     这样它不算正文，不会混进标题/搜索里。 */
+  .editor .sub-go {
+    display: inline-flex; align-items: center; vertical-align: 1px;
+    margin: 0 3px 0 4px; padding: 1px 8px 1px 9px; border-radius: 999px;
+    background: rgb(var(--lc));
+    color: #10131c; font-size: .74em; font-weight: 800; line-height: 1.5; letter-spacing: .5px;
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.25) inset, 0 2px 10px rgba(var(--lc), 0.5);
     cursor: pointer; user-select: none;
-    transition: background .18s ease, color .18s ease, box-shadow .22s ease, transform .18s ease;
+    transition: transform .18s cubic-bezier(.2,.9,.3,1.4), box-shadow .22s ease, filter .18s ease;
   }
-  .editor .sub-link::after {
-    content: '↗'; display: inline-block; margin-left: 3px;
-    font-size: .78em; font-weight: 700; opacity: .85;
-    transition: transform .2s cubic-bezier(.2,.9,.3,1.4);
+  .editor .sub-go::before { content: '进入'; }
+  .editor .sub-go::after {
+    content: '↗'; display: inline-block; margin-left: 3px; font-size: 1.1em;
+    transition: transform .22s cubic-bezier(.2,.9,.3,1.5);
   }
-  .editor .sub-link:hover {
+  .editor .sub-go:hover {
+    transform: translateY(-1px);
+    filter: brightness(1.12);
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.35) inset, 0 4px 18px rgba(var(--lc), 0.75);
+  }
+  .editor .sub-go:hover::after { transform: translate(2px, -2px) scale(1.2); }
+  .editor .sub-go:active { transform: scale(.92); transition-duration: .08s; }
+  .editor .sub-link:has(+ .sub-go:hover) {
     color: color-mix(in srgb, rgb(var(--lc)) 55%, white);
     background: rgba(var(--lc), 0.25);
-    box-shadow: 0 0 12px rgba(var(--lc), 0.4);
   }
-  .editor .sub-link:hover::after { transform: translate(2px, -2px); }
   .editor .sub-link.sub-pressed { transform: scale(.94); background: rgba(var(--lc), 0.36); }
   /* 刚加上子页面、或从子页面退回来时链接亮一下。JS 临时挂、播完就摘，不存盘。 */
   .editor .sub-link.sub-born { animation: subBorn .7s cubic-bezier(.2,.8,.2,1); }
@@ -787,7 +849,12 @@
     border: 1px solid rgba(255,255,255,0.12); border-radius: 10px;
     box-shadow: 0 12px 34px rgba(0,0,0,0.45);
     font-size: calc(13px * var(--fontScale));
+    /* 菜单比窗口还高时 JS 会设 max-height，超出的部分在菜单里滚。 */
+    overflow-y: auto; box-sizing: border-box;
   }
+  /* 从鼠标那个角轻轻弹出来；origin 由 JS 按菜单往哪边展开来定。 */
+  .ctx-menu.ctx-pop { animation: ctxPop .14s cubic-bezier(.2,.8,.2,1); }
+  @keyframes ctxPop { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: none; } }
   .ctx-item {
     padding: 8px 10px; border-radius: 7px; cursor: pointer;
     color: #e7eaf0; white-space: nowrap;

@@ -3,7 +3,8 @@ chcp 65001 >nul
 title 文本管理器
 cd /d "%~dp0"
 
-set "EXE=%~dp0node_modules\electron\dist\electron.exe"
+set "EXE=%~dp0node_modules\electron\dist\Jot.exe"
+if not exist "%EXE%" set "EXE=%~dp0node_modules\electron\dist\electron.exe"
 
 if not exist "%EXE%" (
     echo [错误] 找不到 electron，请先在本目录执行: npm install

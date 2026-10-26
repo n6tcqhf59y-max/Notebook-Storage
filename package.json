@@ -21,6 +21,7 @@
     },
     "files": [
       "main.js",
+      "wallpaper-bg.js",
       "preload.js",
       "renderer.js",
       "glass.js",

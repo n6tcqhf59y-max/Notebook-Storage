@@ -397,10 +397,20 @@ void main() {
     bgImage.src = snap.dataURL;
   });
 
+  // null = 主进程那边窗口正最小化/隐藏着，保留上一份几何，不要清空——清空会让
+  // trustBg 变假、玻璃降级成纯色。
   window.glassAPI.onGeometry((g) => {
+    if (!g) return;
     geom = g;
     needsRedraw = true;
   });
+  // 页面重新可见 / 窗口拿到焦点时主动拉一次几何，不只等主进程推：
+  // 从最小化、托盘还原回来的那一刻，玻璃必须立刻对上窗口的真实位置。
+  const pullGeometry = () => {
+    window.glassAPI.geometry().then((g) => { if (g) { geom = g; needsRedraw = true; } }).catch(() => {});
+  };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pullGeometry(); });
+  window.addEventListener('focus', pullGeometry);
 
   // --- 模块矩形 -----------------------------------------------------------
   // 每次重画时现测，而不是缓存：侧栏宽度是可拖的，收起/展开还有动画，
@@ -536,6 +546,6 @@ void main() {
     return;
   }
 
-  window.glassAPI.geometry().then((g) => { geom = g; needsRedraw = true; });
+  window.glassAPI.geometry().then((g) => { if (g) { geom = g; needsRedraw = true; } });
   tick();
 })();

@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('notesAPI', {
   load: () => ipcRenderer.invoke('notes:load'),
   save: (data) => ipcRenderer.invoke('notes:save', data),
   copyImage: (dataUrl) => ipcRenderer.invoke('clip:writeImage', dataUrl),
+  readClipboard: () => ipcRenderer.invoke('clip:read'),
 });
 
 contextBridge.exposeInMainWorld('settingsAPI', {

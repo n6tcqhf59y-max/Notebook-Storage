@@ -243,7 +243,15 @@
       // 选区快照（菜单本身会偷走一次 mousedown，靠它而不是靠实时 selection
       // 才不会点到菜单项时选区已经被清掉）；chkEls 是这次要取消的所有勾选项
       // （选区碰到的每一条，加上光标底下那一条），strikeEl 是光标底下的删除线。
-      const { range, chkEls, strikeEl, subEl } = id;
+      const { range, chkEls, strikeEl, subEl, codeEl, caret } = id;
+      // 框里面右键只管框本身——勾选框、划横线、子页面放进框里都没意义。
+      if (codeEl) {
+        addItem('复制框里的文字', () => copyCodeBox(codeEl));
+        addItem('粘贴', () => pasteFromMenu(range || caret, true));
+        addItem('取消框', () => unwrapCodeBox(codeEl), true);
+        placeCtxMenu(x, y);
+        return;
+      }
       if (subEl) {
         addItem('进入子页面', () => enterSubPage(subEl));
         addItem('取消子页面', () => removeSubLink(subEl), true);
@@ -255,6 +263,7 @@
         if (chkEls.length || strikeEl) addSep();
         addItem('加勾选框', () => addChecklist(range));
         addItem('划横线', () => wrapRangeWith(range, 'txt-strike'));
+        addItem('放进框里', () => wrapInCodeBox(range));
         if (!subEl) {
           const view = getViewNote();
           if (view && depthOf(view) >= MAX_SUB_DEPTH) {
@@ -269,7 +278,14 @@
             addItem('添加子页面', () => addSubPage(range));
           }
         }
+      } else {
+        // 没选中文字：在右键点到的位置插一个空框。
+        if (chkEls.length || strikeEl || subEl) addSep();
+        addItem('插入一个框', () => insertCodeBox(caret));
       }
+      addSep();
+      addItem('粘贴', () => pasteFromMenu(range || caret, false));
+      addItem('粘贴为纯文本', () => pasteFromMenu(range || caret, true));
     } else if (type === 'folder') {
       addItem('在此新建文本', () => createNote(id));
       addItem('重命名…', () => openFolderDlg({ mode: 'rename', folderId: id }));
@@ -277,9 +293,40 @@
       addItem('删除文件夹', () => deleteFolder(id), true);
     }
 
+    placeCtxMenu(x, y);
+  }
+
+  // 菜单默认从鼠标处往右下展开；下面放不下就翻到鼠标上方往上展开，右边放不下
+  // 就翻到左边。翻过去还是放不下（菜单比窗口还高）就贴着窗口边、限高、里面滚动。
+  // 弹出动画从鼠标那个角长出来，所以 transform-origin 跟着翻转方向走。
+  function placeCtxMenu(x, y) {
+    const EDGE = 8;
+    ctxMenu.style.maxHeight = '';
+    ctxMenu.style.left = '0px';
+    ctxMenu.style.top = '0px';
     ctxMenu.style.display = 'block';
-    ctxMenu.style.left = `${x}px`;
-    ctxMenu.style.top = `${y}px`;
+    const w = ctxMenu.offsetWidth;
+    let h = ctxMenu.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (h > vh - EDGE * 2) {
+      h = vh - EDGE * 2;
+      ctxMenu.style.maxHeight = `${h}px`;
+    }
+    let left = x;
+    let top = y;
+    let fromRight = false;
+    let fromBottom = false;
+    if (x + w > vw - EDGE) { left = x - w; fromRight = true; }
+    if (y + h > vh - EDGE) { top = y - h; fromBottom = true; }
+    left = Math.max(EDGE, Math.min(left, vw - EDGE - w));
+    top = Math.max(EDGE, Math.min(top, vh - EDGE - h));
+    ctxMenu.style.left = `${left}px`;
+    ctxMenu.style.top = `${top}px`;
+    ctxMenu.style.transformOrigin = `${fromRight ? 'right' : 'left'} ${fromBottom ? 'bottom' : 'top'}`;
+    ctxMenu.classList.remove('ctx-pop');
+    void ctxMenu.offsetWidth; // 连着右键两次时让动画从头再播
+    ctxMenu.classList.add('ctx-pop');
   }
 
   function buildRow(note, isArchived) {
@@ -1222,6 +1269,7 @@
     editorHeading.value = note.heading || '';
     editorHeading.placeholder = note.parentId ? '子页面标题' : '标题（留空则用下面正文首行）';
     editor.innerHTML = note.content || '';
+    normalizeSubLinks();
     renderCrumb(note);
     renderDepth(note);
     if (renderedNoteId !== note.id) scheduleViewSave();
@@ -1248,10 +1296,11 @@
   function handleEditorInput() {
     const note = getViewNote();
     if (!note) return;
+    normalizeSubLinks();
     // Chromium's contenteditable often leaves a stray <br> behind after the
     // last character is deleted, which breaks the :empty placeholder and
     // stores a non-empty "blank" note. Normalize back to a true empty string.
-    if (!editor.textContent.trim() && !editor.querySelector('img') && editor.innerHTML !== '') {
+    if (!editor.textContent.trim() && !editor.querySelector('img, .code-box') && editor.innerHTML !== '') {
       editor.innerHTML = '';
     }
     note.content = editor.innerHTML;
@@ -1286,6 +1335,113 @@
     if (e.key === 'Enter') { e.preventDefault(); editor.focus(); }
   });
 
+  // --- 框：一个 <pre class="code-box">，原样保留空格和换行，代码、文字都能放 --------
+  // （class 名沿用 code-box，已经存进笔记里的框才认得出来）
+  // 右键选中文字＝把这些字放进框里（只留纯文字，换行照旧）；没选中＝在点到的
+  // 位置插一个空框。框里回车是框内换行，不会把框劈成两半。
+
+  // 框后面要是什么都没有，光标就出不去了——补一个空行垫在后面。
+  function ensureLineAfter(box) {
+    let top = box;
+    while (top.parentNode !== editor) top = top.parentNode;
+    let n = top.nextSibling;
+    while (n && n.nodeType === 3 && !n.data) n = n.nextSibling;
+    if (n) return;
+    const div = document.createElement('div');
+    div.appendChild(document.createElement('br'));
+    top.after(div);
+  }
+
+  function fillCodeBox(box, text) {
+    box.textContent = text;
+    // 空框或以换行结尾时，末尾这一行没有字撑不起高度，垫一个 <br>。
+    if (!text || text.endsWith('\n')) box.appendChild(document.createElement('br'));
+  }
+
+  function placeCodeBox(box, range) {
+    if (range && editor.contains(range.startContainer)) range.insertNode(box);
+    else editor.appendChild(box);
+    ensureLineAfter(box);
+    const sel = window.getSelection();
+    editor.focus();
+    // 光标放到框里最后一个字后面（垫的 <br> 前面），插完直接就能打字。
+    const end = document.createRange();
+    if (box.lastChild && box.lastChild.nodeName === 'BR') end.setStartBefore(box.lastChild);
+    else { end.selectNodeContents(box); end.collapse(false); }
+    end.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(end);
+    handleEditorInput();
+    // 先存盘再挂动画类，存下去的 HTML 里不带 code-pop。
+    box.classList.add('code-pop');
+    box.addEventListener('animationend', () => box.classList.remove('code-pop'), { once: true });
+  }
+
+  function newCodeBox() {
+    const box = document.createElement('pre');
+    box.className = 'code-box';
+    box.spellcheck = false;
+    return box;
+  }
+
+  function insertCodeBox(caret) {
+    const box = newCodeBox();
+    fillCodeBox(box, '');
+    placeCodeBox(box, caret);
+  }
+
+  const NBSP = String.fromCharCode(160);
+
+  function wrapInCodeBox(range) {
+    if (!range) return;
+    const frag = range.extractContents();
+    const tmp = document.createElement('div');
+    tmp.appendChild(frag);
+    const box = newCodeBox();
+    // contenteditable 把连续空格存成 &nbsp;，进代码框还原成普通空格，复制出去才是真空格。
+    fillCodeBox(box, plainTextFromHTML(tmp.innerHTML).split(NBSP).join(' ').replace(/\n+$/, ''));
+    placeCodeBox(box, range);
+    // 整行挖走后原来那几行只剩空壳 <div></div>，顺手清掉。
+    for (const n of [box.previousSibling, box.nextSibling]) {
+      if (n && n.nodeType === 1 && LINE_BLOCK_TAGS.has(n.tagName)
+        && !n.textContent && !n.querySelector('img, br')) n.remove();
+    }
+    handleEditorInput();
+  }
+
+  // 取消代码框：每一行还原成一个普通 <div>，空行用 <div><br></div> 保住。
+  function unwrapCodeBox(box) {
+    if (!box || !box.parentNode) return;
+    const frag = document.createDocumentFragment();
+    for (const line of box.innerText.replace(/\n$/, '').split('\n')) {
+      const div = document.createElement('div');
+      if (line) div.textContent = line;
+      else div.appendChild(document.createElement('br'));
+      frag.appendChild(div);
+    }
+    box.replaceWith(frag);
+    handleEditorInput();
+  }
+
+  async function copyCodeBox(box) {
+    await navigator.clipboard.writeText(box.innerText.replace(/\n$/, ''));
+  }
+
+  // 框里回车＝框内换行（默认行为会把 <pre> 劈成两个框）；Tab＝缩进两格，
+  // 不让焦点跳走。
+  editor.addEventListener('keydown', (e) => {
+    if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Tab')) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const sel = window.getSelection();
+    if (!sel.rangeCount || !editor.contains(sel.anchorNode)) return;
+    const el = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+    if (!el.closest('.code-box')) return;
+    e.preventDefault();
+    e.stopImmediatePropagation(); // 序号接龙的回车处理不要再接手
+    if (e.key === 'Enter') document.execCommand('insertLineBreak');
+    else if (!e.shiftKey) document.execCommand('insertText', false, '  ');
+  });
+
   // --- 序号接龙：一行以 "1." 开头，回车后下一行自动带上 "2."；在空的一条上再回车
   // 就收尾。删掉其中一行，同一串的序号自动从 1 重排。
   // "行"按屏幕上看到的算：<br> 和块级元素（<div>/<p>/标题…）都是分界，
@@ -1309,6 +1465,13 @@
           if (n.data) { cur.texts.push(n); cur.open = true; }
         } else if (n.nodeType !== 1 || n.contentEditable === 'false') {
           continue;
+        } else if (n.classList.contains('code-box')) {
+          // 代码框整体当成一行不带序号的"墙"：里面的 "1." 不接龙也不重排，
+          // 框上下的序号也不会隔着它连成一串。
+          if (cur.open) push();
+          begin(n, 0);
+          push();
+          begin(parent, indexOf(n) + 1);
         } else if (n.tagName === 'BR') {
           push();
           begin(n.parentNode, indexOf(n) + 1);
@@ -1391,7 +1554,7 @@
     const sel = window.getSelection();
     if (!sel.rangeCount || !sel.isCollapsed || !editor.contains(sel.anchorNode)) return;
     const anchorEl = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
-    if (anchorEl.closest('.chk-item')) return; // 勾选项有自己的结构，不掺和
+    if (anchorEl.closest('.chk-item, .code-box')) return; // 勾选项、代码框有自己的结构，不掺和
     const lines = collectLines();
     const idx = lineIndexAt(lines, sel.anchorNode, sel.anchorOffset);
     const line = lines[idx];
@@ -1436,29 +1599,442 @@
 
   editor.addEventListener('input', handleEditorInput);
 
-  editor.addEventListener('paste', (e) => {
-    const items = e.clipboardData && e.clipboardData.items;
-    let imageItem = null;
-    if (items) {
-      for (const item of items) {
-        if (item.type && item.type.startsWith('image/')) { imageItem = item; break; }
-      }
+  // --- 粘贴 -----------------------------------------------------------------
+  // Ctrl+V 保留原来的格式（加粗、斜体、下划线、标题、列表、引用、表格、图片、
+  // 看得清的文字颜色……），但要先洗一遍：网页 / Word / 飞书复制出来的 HTML
+  // 带着一堆字体、字号、底色、脚本和事件属性，原样塞进来要么跟玻璃界面格格
+  // 不入（黑字在深色底上根本看不见），要么有安全隐患。
+  // Ctrl+Shift+V 或右键「粘贴为纯文本」只要文字。框（code-box）里永远只粘纯文字。
+
+  const PASTE_TAGS = {
+    B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u', S: 's', STRIKE: 's', DEL: 's',
+    SUB: 'sub', SUP: 'sup', MARK: 'mark', CODE: 'code', SPAN: 'span', BR: 'br', HR: 'hr', IMG: 'img',
+    H1: 'h1', H2: 'h2', H3: 'h3', H4: 'h3', H5: 'h3', H6: 'h3',
+    P: 'p', DIV: 'div', UL: 'ul', OL: 'ol', LI: 'li', BLOCKQUOTE: 'blockquote', PRE: 'pre',
+    TABLE: 'table', THEAD: 'thead', TBODY: 'tbody', TFOOT: 'tfoot', TR: 'tr', TD: 'td', TH: 'th',
+    SECTION: 'div', ARTICLE: 'div', HEADER: 'div', FOOTER: 'div', MAIN: 'div', FIGURE: 'div',
+    FIGCAPTION: 'div', ASIDE: 'div', NAV: 'div', DD: 'div', DT: 'div', DL: 'div', CENTER: 'div',
+  };
+  // 连内容一起扔掉的标签。其余不认识的（<a>、<font>、Word 的 <o:p>…）拆掉外壳、留下里面的字。
+  // <a> 不留成链接：正文是可编辑区，点了链接会把整个窗口导航走。
+  const PASTE_DROP = new Set(['SCRIPT', 'STYLE', 'META', 'LINK', 'TITLE', 'HEAD', 'NOSCRIPT', 'IFRAME',
+    'OBJECT', 'EMBED', 'TEMPLATE', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SVG', 'CANVAS', 'VIDEO', 'AUDIO', 'FORM']);
+  // 本软件自己的结构（从这篇复制到那篇时）原样保留。子页面链接不在里面——
+  // 复制出第二个指向同一子页面的链接，取消其中一个就会把另一个也弄断。
+  const PASTE_OWN_CLASSES = new Set(['txt-strike', 'chk-item', 'chk-box', 'chk-text', 'checked', 'code-box']);
+
+  // 文字颜色只在深色玻璃底上看得清时才留：按相对亮度算，太暗的（黑、深蓝、
+  // 深灰）丢掉，回落成正文默认的浅色。
+  const colorProbe = document.createElement('span');
+  function readableColor(value) {
+    colorProbe.style.color = '';
+    colorProbe.style.color = value;
+    if (!colorProbe.style.color) return null;
+    document.body.appendChild(colorProbe);
+    const m = getComputedStyle(colorProbe).color.match(/[\d.]+/g);
+    colorProbe.remove();
+    if (!m || (m[3] !== undefined && +m[3] < 0.3)) return null;
+    const lin = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    const L = 0.2126 * lin(+m[0]) + 0.7152 * lin(+m[1]) + 0.0722 * lin(+m[2]);
+    if (L < 0.13) return null;
+    // 跟正文默认色（#eef1f6）几乎一样的也不留——从本软件里复制出来的字
+    // 每一段都带着这个颜色，留下来等于把默认色焊死在字上。
+    if (Math.abs(m[0] - 238) + Math.abs(m[1] - 241) + Math.abs(m[2] - 246) < 40) return null;
+    return `rgb(${m[0]}, ${m[1]}, ${m[2]})`;
+  }
+
+  // 行内样式只挑这几样：粗细、斜体、划线/下划线、看得清的颜色、对齐。
+  // 字体、字号、底色、边距一律不要，粘进来的字跟自己写的字长一个样。
+  function cleanStyle(style, tag) {
+    const out = [];
+    const fw = style.fontWeight;
+    if (fw && (fw === 'bold' || fw === 'bolder' || +fw >= 600)) out.push('font-weight: 700');
+    if (style.fontStyle === 'italic' || style.fontStyle === 'oblique') out.push('font-style: italic');
+    const deco = style.textDecorationLine || style.textDecoration || '';
+    const lines = ['underline', 'line-through'].filter((d) => deco.includes(d));
+    if (lines.length) out.push(`text-decoration: ${lines.join(' ')}`);
+    if (style.color) { const c = readableColor(style.color); if (c) out.push(`color: ${c}`); }
+    if (/^(p|div|h1|h2|h3|li|td|th)$/.test(tag) && /^(center|right|justify)$/.test(style.textAlign)) {
+      out.push(`text-align: ${style.textAlign}`);
     }
+    return out.join('; ');
+  }
+
+  function sanitizePastedHTML(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const out = document.createDocumentFragment();
+    const walk = (src, dst) => {
+      for (const n of Array.from(src.childNodes)) {
+        if (n.nodeType === 3) { dst.appendChild(document.createTextNode(n.data)); continue; }
+        if (n.nodeType !== 1) continue;
+        const name = n.tagName.toUpperCase();
+        if (PASTE_DROP.has(name)) continue;
+        // 子页面链接拆回普通字，↗ 按钮扔掉。
+        if (n.classList.contains('sub-go')) continue;
+        if (n.classList.contains('sub-link')) { walk(n, dst); continue; }
+        // Google Docs 会把整段包在 <b style="font-weight:normal"> 里，不能真当加粗。
+        const fakeBold = (name === 'B' || name === 'STRONG') && /^(normal|[1-5]00)$/.test(n.style.fontWeight);
+        const tag = fakeBold ? 'span' : PASTE_TAGS[name];
+        if (!tag) { walk(n, dst); continue; }
+        if (tag === 'img') {
+          const src2 = n.getAttribute('src') || '';
+          // file:// 和 cid: 是 Word/Outlook 的临时文件，过会儿就没了，留着只会是个裂图。
+          if (!/^(data:image\/|https?:)/i.test(src2)) continue;
+          const img = document.createElement('img');
+          img.src = src2;
+          img.className = 'note-img';
+          dst.appendChild(img);
+          continue;
+        }
+        const el = document.createElement(tag);
+        const style = cleanStyle(n.style, tag);
+        if (style) el.setAttribute('style', style);
+        const own = [...n.classList].filter((c) => PASTE_OWN_CLASSES.has(c));
+        if (own.length) el.className = own.join(' ');
+        if (own.includes('chk-box')) el.contentEditable = 'false';
+        if (tag === 'td' || tag === 'th') {
+          for (const a of ['colspan', 'rowspan']) if (n.hasAttribute(a)) el.setAttribute(a, n.getAttribute(a));
+        }
+        walk(n, el);
+        // 洗完什么都没剩的行内空壳（只剩样式的 <span></span>）不要。
+        // 勾选项的方框本来就是空 span，靠 class 画出来，不算空壳。
+        if (/^(span|b|i|u|s|sub|sup|mark|code)$/.test(tag) && !el.childNodes.length && !own.length) continue;
+        dst.appendChild(el);
+      }
+    };
+    walk(doc.body, out);
+    const box = document.createElement('div');
+    box.appendChild(out);
+    return box.innerHTML.trim();
+  }
+
+  // --- 纯文本里认结构 ---------------------------------------------------------
+  // 从终端（比如 Claude Code 的输出）复制出来的只有纯文字：加粗、颜色在复制
+  // 那一刻就没了，剩下的是画线字符拼的表格、"- " 开头的列表、单独一行的小标题、
+  // 以及被终端宽度硬折断的长句。这里把这些认回来变成真的格式；Markdown 写法
+  // （**粗**、`代码`、# 标题、| 表格 |、``` 代码块）也一并认，那样就能完整还原。
+  // 一样结构都没认出来就返回 null，照旧当普通文字粘贴。"猜小标题"只是锦上
+  // 添花，单靠它不算认出了结构——否则粘一个 "hello" 都会变成标题。
+
+  const escHTML = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const isWide = (ch) => /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/.test(ch);
+  const dispWidth = (s) => { let w = 0; for (const ch of s) w += isWide(ch) ? 2 : 1; return w; };
+  // 两段拼起来时中间要不要空格：两边都是中文就直接接，否则补一个空格
+  // （"新增" + "sanitizePastedHTML" 原文里中间本来就有空格）。
+  const joinText = (a, b) => {
+    if (!a) return b;
+    if (!b) return a;
+    return isWide(a[a.length - 1]) && isWide(b[0]) ? a + b : a + ' ' + b;
+  };
+
+  function inlineMD(s) {
+    let h = escHTML(s);
+    const codes = [];
+    h = h.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+    h = h.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/__([^_]+)__/g, '<b>$1</b>');
+    h = h.replace(/~~([^~]+)~~/g, '<s>$1</s>');
+    h = h.replace(/(^|[^*\w])\*([^*\s][^*]*)\*(?!\*)/g, '$1<i>$2</i>');
+    return h.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
+  }
+
+  const BOX_EDGE = /^[┌├└╭╰╞╘╒┏┣┗+][─━═┬┼┴╪╤╧┳╋┻+\-\s]*[┐┤┘╮╯╡╛╕┓┫┛+]?$/;
+  const BOX_ROW = /^[│┃║|]/;
+
+  // 画线表格：├───┼───┤ 分隔的每一组 │ 行算一行，组里多行（单元格内折行）按列拼起来。
+  function boxTableHTML(lines) {
+    const rows = [];
+    let group = [];
+    const flush = () => { if (group.length) rows.push(group); group = []; };
+    for (const l of lines) {
+      if (BOX_EDGE.test(l)) flush();
+      else group.push(l);
+    }
+    flush();
+    // 列边界从边框线上 ┬ ┼ ┴ 所在的显示列来定，而不是见 │ 就切——单元格内容
+    // 里本身可能就有 │（比如写着"画线字符 ┌─┬─┐ │ ├─┼─┤"），按字符切会多出一列。
+    // 终端是等宽网格，中文占两格，所以按"显示列"而不是字符下标比对。
+    const edge = lines.find((l) => BOX_EDGE.test(l) && /[┬┼┴╤╪╧┳╋┻]/.test(l)) || lines.find((l) => BOX_EDGE.test(l));
+    const bounds = new Set();
+    if (edge) {
+      let col = 0;
+      for (const ch of edge) { if (/[┬┼┴╤╪╧┳╋┻]/.test(ch)) bounds.add(col); col += dispWidth(ch); }
+    }
+    const splitRow = (l) => {
+      if (!bounds.size) return l.replace(/^[│┃║|]/, '').replace(/[│┃║|]\s*$/, '').split(/[│┃║]/);
+      const parts = [];
+      let cur = '';
+      let col = 0;
+      for (const ch of l) {
+        // 允许差一列：个别符号（● 之类）在不同终端里宽度算法不一，偏一格不该切错。
+        const onBound = bounds.has(col) || bounds.has(col - 1) || bounds.has(col + 1);
+        if (/[│┃║]/.test(ch) && (col === 0 || onBound)) {
+          if (col !== 0) parts.push(cur);
+          cur = '';
+        } else {
+          cur += ch;
+        }
+        col += dispWidth(ch);
+      }
+      // 行尾那根右边框之后剩下的只是空白；万一右边框被复制丢了，最后一格照样收进来。
+      if (cur.replace(/[│┃║]\s*$/, '').trim()) parts.push(cur.replace(/[│┃║]\s*$/, ''));
+      return parts;
+    };
+    const table = rows.map((g) => {
+      const cells = [];
+      for (const l of g) {
+        splitRow(l).forEach((p, i) => { cells[i] = joinText(cells[i] || '', p.trim()); });
+      }
+      return cells;
+    });
+    return mdTableHTML(table, true);
+  }
+
+  function mdTableHTML(rows, firstIsHead) {
+    const tr = (cells, tag) => `<tr>${cells.map((c) => `<${tag}>${inlineMD(c)}</${tag}>`).join('')}</tr>`;
+    const body = rows.map((r, i) => tr(r, firstIsHead && i === 0 ? 'th' : 'td')).join('');
+    return `<table><tbody>${body}</tbody></table>`;
+  }
+
+  const BLANK_LINE = '<div><br></div>';
+  function structuredFromText(text) {
+    let lines = text.replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/\s+$/, ''));
+    // 终端里回复开头那颗 ● / ⏺ 圆点去掉，整体统一缩进也去掉。
+    const firstIdx = lines.findIndex((l) => l.trim());
+    if (firstIdx < 0) return null;
+    lines[firstIdx] = lines[firstIdx].replace(/^(\s*)[●⏺•]\s+/, (m, sp) => sp + '  ');
+    const indents = lines.filter((l) => l.trim()).map((l) => l.match(/^ */)[0].length);
+    const cut = Math.min(...indents);
+    if (cut) lines = lines.map((l) => l.slice(cut));
+
+    const hasMDHeading = lines.some((l) => /^#{1,6}\s/.test(l));
+    const widths = lines.filter((l) => l.trim()).map(dispWidth);
+    const maxW = Math.max(...widths);
+    const out = [];
+    let found = false;
+    let para = null;
+    const flushPara = () => { if (para) { out.push(`<div>${inlineMD(para)}</div>`); para = null; } };
+    const isBlockStart = (l) => !l.trim() || /^(#{1,6}\s|[-*•]\s|\d+[.)]\s|>\s?|```|---+$)/.test(l)
+      || BOX_EDGE.test(l.trim()) || BOX_ROW.test(l.trim());
+
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i];
+      const l = raw.trim();
+      // 空行原样留成一个空行：原文段落、标题、表格之间都隔着一行，丢了就挤成一团。
+      // 连着好几个空行只留一个；开头和结尾的空行不要。
+      if (!l) {
+        flushPara();
+        if (out.length && out[out.length - 1] !== BLANK_LINE) out.push(BLANK_LINE);
+        continue;
+      }
+
+      // ``` 代码块 → 框
+      if (/^```/.test(l)) {
+        flushPara();
+        const body = [];
+        i++;
+        while (i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i++]);
+        out.push(`<pre class="code-box">${escHTML(body.join('\n'))}${body.length ? '' : '<br>'}</pre>`);
+        found = true;
+        continue;
+      }
+      // 画线表格
+      if (BOX_EDGE.test(l) && /^[┌╭┏+]/.test(l)) {
+        flushPara();
+        const block = [];
+        while (i < lines.length && (BOX_EDGE.test(lines[i].trim()) || BOX_ROW.test(lines[i].trim()))) block.push(lines[i++].trim());
+        i--;
+        out.push(boxTableHTML(block));
+        found = true;
+        continue;
+      }
+      // Markdown 表格：| a | b | 下一行是 |---|---|
+      if (/^\|.*\|$/.test(l) && i + 1 < lines.length && /^\|?\s*:?-{2,}/.test(lines[i + 1].trim())) {
+        flushPara();
+        const rows = [];
+        for (; i < lines.length && /^\|/.test(lines[i].trim()); i++) {
+          const t = lines[i].trim();
+          if (/^\|?[\s:|-]+\|?$/.test(t)) continue;
+          rows.push(t.replace(/^\||\|$/g, '').split('|').map((c) => c.trim()));
+        }
+        i--;
+        out.push(mdTableHTML(rows, true));
+        found = true;
+        continue;
+      }
+      let m;
+      if ((m = l.match(/^(#{1,6})\s+(.*)$/))) {
+        flushPara();
+        const lv = Math.min(3, m[1].length);
+        out.push(`<h${lv}>${inlineMD(m[2])}</h${lv}>`);
+        found = true;
+        continue;
+      }
+      if (/^(-{3,}|\*{3,}|─{3,})$/.test(l)) { flushPara(); out.push('<hr>'); found = true; continue; }
+      if (/^>\s?/.test(l)) {
+        flushPara();
+        const q = [];
+        for (; i < lines.length && /^\s*>/.test(lines[i]); i++) q.push(lines[i].trim().replace(/^>\s?/, ''));
+        i--;
+        out.push(`<blockquote>${q.map(inlineMD).join('<br>')}</blockquote>`);
+        found = true;
+        continue;
+      }
+      // "- " 列表（含折到下一行、缩进对齐的续行）
+      if (/^[-*•]\s+/.test(l)) {
+        flushPara();
+        const items = [];
+        for (; i < lines.length; i++) {
+          const t = lines[i];
+          if (/^\s*[-*•]\s+/.test(t)) items.push(t.trim().replace(/^[-*•]\s+/, ''));
+          else if (t.trim() && /^\s{2,}/.test(t) && !isBlockStart(t.trim())) items[items.length - 1] = joinText(items[items.length - 1], t.trim());
+          else break;
+        }
+        i--;
+        out.push(`<ul>${items.map((it) => `<li>${inlineMD(it)}</li>`).join('')}</ul>`);
+        found = true;
+        continue;
+      }
+      // 单独一行的短句（前后是空行或别的块、不以标点结尾）→ 小标题。
+      // 文本里本来就有 # 标题时不猜，以写明的为准。
+      const prevBlank = i === 0 || !lines[i - 1].trim();
+      const next = i + 1 < lines.length ? lines[i + 1] : '';
+      if (!hasMDHeading && prevBlank && (!next.trim() || isBlockStart(next.trim()))
+          && dispWidth(l) <= 30 && !/[。，,.：:；;！!？?、）)」"'…]$/.test(l) && !/^\d+[.)]\s/.test(l)) {
+        flushPara();
+        out.push(`<h3>${inlineMD(l)}</h3>`);
+        continue;
+      }
+      // 普通段落：被终端宽度折断的行（这一行几乎顶到最宽、下一行接着是正文）接回去。
+      if (para !== null && /^\d+[.)]\s/.test(l)) flushPara();
+      if (para === null) para = l;
+      else para = joinText(para, l);
+      const wrapped = maxW >= 50 && dispWidth(raw) >= maxW - 4 && next.trim() && !isBlockStart(next.trim());
+      if (!wrapped) flushPara();
+    }
+    flushPara();
+    while (out[out.length - 1] === BLANK_LINE) out.pop();
+    if (/\*\*[^*]+\*\*|`[^`]+`/.test(text)) found = true;
+    return found ? out.join('') : null;
+  }
+
+  // 把一份剪贴板内容插到当前光标处。clip = { text, html, image }。
+  function insertClip(clip, plainOnly) {
+    const sel = window.getSelection();
+    const anchor = sel && sel.anchorNode && editor.contains(sel.anchorNode) ? sel.anchorNode : null;
+    const inBox = anchor && (anchor.nodeType === 1 ? anchor : anchor.parentElement).closest('.code-box');
+    const plain = plainOnly || !!inBox;
+    // 只有纯文字（终端、记事本、Markdown 源码）时，先试着认出里面的结构。
+    const fromText = !plain && !clip.html && clip.text ? structuredFromText(clip.text) : null;
+    const srcHTML = clip.html || fromText;
+    const html = !plain && srcHTML ? sanitizePastedHTML(srcHTML) : '';
+    // 只有一张图、没有字的 HTML（从网页右键复制图片就是这样）走下面的图片分支，
+    // 存成 dataURL，不依赖原网址以后还在不在。
+    const htmlHasText = !!html && (!!html.replace(/<[^>]+>/g, '').trim() || !clip.image);
+    if (htmlHasText && /class="[^"]*\b(txt-strike|chk-item|code-box)\b/.test(html)) {
+      insertOwnFragment(html);
+    } else if (htmlHasText) {
+      document.execCommand('insertHTML', false, html);
+    } else if (clip.image && !plain) {
+      insertImageAtCaret(clip.image);
+    } else if (clip.text) {
+      document.execCommand('insertText', false, clip.text);
+    } else {
+      return;
+    }
+    handleEditorInput();
+  }
+
+  // 带本软件自己结构（勾选项、框、划横线）的内容不能交给 insertHTML：Chromium
+  // 会把 class 换算成一堆内联样式再把 class 扔掉，勾选项就成了一行带删除线的
+  // 普通字。这里手动插 DOM——代价是这一次粘贴 Ctrl+Z 撤不掉。
+  // 插的东西里有块级元素、光标又在某一行中间时，先把这一行从光标处劈开，
+  // 块级内容放在两半之间，不往一行里硬塞一个段落。
+  const BLOCK_SEL = 'div,p,h1,h2,h3,ul,ol,li,blockquote,pre,table,hr';
+  function insertOwnFragment(html) {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    range.deleteContents();
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    const frag = tpl.content;
+    const nodes = [...frag.childNodes];
+    if (!nodes.length) return;
+    const hasBlock = nodes.some((n) => n.nodeType === 1 && n.matches(BLOCK_SEL));
+
+    let line = range.startContainer;
+    while (line && line.parentNode !== editor) line = line.parentNode;
+    const lineIsBlock = line && line.nodeType === 1 && line.matches('div,p,h1,h2,h3');
+    if (hasBlock && lineIsBlock) {
+      const tail = document.createRange();
+      tail.setStart(range.startContainer, range.startOffset);
+      tail.setEnd(line, line.childNodes.length);
+      const rest = tail.extractContents();
+      line.after(frag);
+      const lastNode = nodes[nodes.length - 1];
+      if (rest.textContent.trim() || (rest.querySelector && rest.querySelector('img'))) {
+        const restLine = line.cloneNode(false);
+        restLine.appendChild(rest);
+        lastNode.after(restLine);
+      }
+      if (!line.textContent.trim() && !line.querySelector('img')) line.remove();
+    } else {
+      range.insertNode(frag);
+    }
+    const last = nodes[nodes.length - 1];
+    const after = document.createRange();
+    after.setStartAfter(last);
+    after.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(after);
+  }
+
+  // Ctrl+Shift+V：Chromium 也会触发 paste 事件，事件里分不出按没按 Shift，
+  // 在 keydown 时先记一笔。
+  let plainPasteNext = false;
+  editor.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.shiftKey && (e.key === 'V' || e.key === 'v')) plainPasteNext = true;
+  });
+
+  editor.addEventListener('paste', (e) => {
     e.preventDefault();
-    if (imageItem) {
-      const file = imageItem.getAsFile();
+    const plainOnly = plainPasteNext;
+    plainPasteNext = false;
+    const cd = e.clipboardData;
+    if (!cd) return;
+    let imageItem = null;
+    for (const item of cd.items || []) {
+      if (item.type && item.type.startsWith('image/')) { imageItem = item; break; }
+    }
+    const clip = { text: cd.getData('text/plain'), html: cd.getData('text/html'), image: null };
+    if (imageItem && !plainOnly) {
+      // 图片要异步读成 dataURL；读的这段时间里光标可能被挪走，先存下位置。
+      const sel = window.getSelection();
+      const saved = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
       const reader = new FileReader();
       reader.onload = () => {
-        insertImageAtCaret(reader.result);
-        handleEditorInput();
+        if (saved) { sel.removeAllRanges(); sel.addRange(saved); }
+        insertClip({ ...clip, image: reader.result }, false);
       };
-      reader.readAsDataURL(file);
+      reader.readAsDataURL(imageItem.getAsFile());
     } else {
-      const text = e.clipboardData.getData('text/plain');
-      document.execCommand('insertText', false, text);
-      handleEditorInput();
+      insertClip(clip, plainOnly);
     }
   });
+
+  // 右键菜单的「粘贴 / 粘贴为纯文本」：先把选区或右键点到的位置放回去，再插。
+  async function pasteFromMenu(range, plainOnly) {
+    let clip;
+    try { clip = await window.notesAPI.readClipboard(); } catch (err) { console.error('读取剪贴板失败', err); return; }
+    if (!clip) return;
+    editor.focus();
+    if (range && editor.contains(range.startContainer)) {
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    insertClip(clip, plainOnly);
+  }
 
   // 正文里的右键菜单，按点到的东西现拼：图片给"复制图片"；已经是勾选项/划了
   // 横线的地方给"取消"；其余情况看当下有没有选中文字，有就给"加勾选框"/
@@ -1485,11 +2061,17 @@
       : [];
     const hitChk = e.target.closest('.chk-item');
     if (hitChk && !chkEls.includes(hitChk)) chkEls.push(hitChk);
-    const subEl = e.target.closest('.sub-link');
-    if (!chkEls.length && !strikeEl && !hasSelection && !subEl) return;
+    const subEl = subLinkAt(e.target);
+    const codeEl = e.target.closest('.code-box');
+    // 没选中文字时也要出菜单（给"插入代码框"），插入点取右键点到的位置。
+    let caret = null;
+    if (!hasSelection) {
+      const r = document.caretRangeFromPoint(e.clientX, e.clientY);
+      if (r && editor.contains(r.startContainer)) caret = r;
+    }
     e.preventDefault();
     e.stopPropagation();
-    showCtxMenu(e.clientX, e.clientY, 'text', { range, chkEls, strikeEl, subEl });
+    showCtxMenu(e.clientX, e.clientY, 'text', { range, chkEls, strikeEl, subEl, codeEl, caret });
   });
 
   // --- 添加子页面 / 进出子页面 ------------------------------------------------------
@@ -1517,10 +2099,10 @@
     const link = document.createElement('span');
     link.className = 'sub-link';
     link.dataset.sub = sub.id;
-    link.contentEditable = 'false';
     link.textContent = text;
     range.deleteContents();
     range.insertNode(link);
+    link.after(makeSubGo(sub.id));
     handleEditorInput();
     // 刚变成链接的那一下闪一次，让人看见它"活"了。只是动画类，不存盘
     // （handleEditorInput 已经在挂类之前把 HTML 存走了）。
@@ -1546,11 +2128,60 @@
       gone.add(id);
       state.notes = state.notes.filter((n) => !gone.has(n.id));
     }
-    if (linkEl.isConnected) {
-      linkEl.replaceWith(document.createTextNode(linkEl.textContent));
-      editor.normalize();
-    }
+    // 回车把链接劈成过两半的话会有好几段同一个 id，全部拆回普通文字。
+    editor.querySelectorAll(`.sub-link[data-sub="${id}"]`).forEach((l) => l.replaceWith(document.createTextNode(l.textContent)));
+    editor.querySelectorAll(`.sub-go[data-sub="${id}"]`).forEach((g) => g.remove());
+    editor.normalize();
     handleEditorInput();
+  }
+
+  // 链接文字本身是可以直接改的普通行内 span（光标能进去，在里面打字、删字，
+  // 改出来的字都还是这个子页面的链接）；进入子页面靠紧跟在后面的 ↗ 小按钮——
+  // 它是 contenteditable=false 的独立一块，点它不会放光标。
+  function makeSubGo(id) {
+    const go = document.createElement('span');
+    go.className = 'sub-go';
+    go.dataset.sub = id;
+    go.contentEditable = 'false';
+    go.title = '进入子页面（也可以 Ctrl+点链接文字）';
+    return go;
+  }
+
+  // 点到链接文字或 ↗ 都算点中了这个链接，统一返回链接本体。
+  function subLinkAt(target) {
+    const link = target.closest && target.closest('.sub-link');
+    if (link) return link;
+    const go = target.closest && target.closest('.sub-go');
+    if (!go) return null;
+    const prev = go.previousSibling;
+    return prev && prev.nodeType === 1 && prev.classList.contains('sub-link') ? prev : null;
+  }
+
+  // 编辑过程中浏览器会把链接结构弄乱：字删光了 span 跟着没了、回车把 span 劈成
+  // 两段、↗ 被单独删掉……每次 input 后收拾一遍：空链接去掉，每段链接后面都
+  // 跟一个 ↗，前面没有链接的落单 ↗ 删掉。老版本存下来的整块不可编辑链接也在这
+  // 里转成新结构。返回有没有动过 DOM。
+  function normalizeSubLinks() {
+    if (!editor.querySelector('.sub-link, .sub-go')) return false;
+    let changed = false;
+    editor.querySelectorAll('.sub-link').forEach((l) => {
+      if (l.hasAttribute('contenteditable')) { l.removeAttribute('contenteditable'); changed = true; }
+      if (!l.textContent.replace(/\u200b/g, '').trim()) { l.remove(); changed = true; }
+    });
+    editor.querySelectorAll('.sub-link').forEach((l) => {
+      const next = l.nextSibling;
+      if (next && next.nodeType === 1 && next.classList.contains('sub-go') && next.dataset.sub === l.dataset.sub) return;
+      // 劈成两段、两段还紧挨着的时候（中间没别的东西），只给后一段挂 ↗。
+      if (next && next.nodeType === 1 && next.classList.contains('sub-link') && next.dataset.sub === l.dataset.sub) return;
+      l.after(makeSubGo(l.dataset.sub));
+      changed = true;
+    });
+    editor.querySelectorAll('.sub-go').forEach((g) => {
+      if (subLinkAt(g) && subLinkAt(g).dataset.sub === g.dataset.sub) return;
+      g.remove();
+      changed = true;
+    });
+    return changed;
   }
 
   function enterSubPage(linkEl) {
@@ -1567,11 +2198,12 @@
     if (note && note.parentId) navigateTo(note.parentId, 'out');
   }
 
-  // 正文里点链接＝进子页面。链接是 contenteditable=false，点上去不会放光标，
-  // 所以这里不用担心"想改字却跳走了"。
+  // 点 ↗ ＝进子页面；点链接文字本身是放光标改字，按住 Ctrl 点文字也能进。
   editor.addEventListener('click', (e) => {
-    const link = e.target.closest('.sub-link');
-    if (!link || e.button !== 0) return;
+    if (e.button !== 0) return;
+    const onGo = e.target.closest('.sub-go');
+    const link = subLinkAt(e.target);
+    if (!link || (!onGo && !e.ctrlKey)) return;
     e.preventDefault();
     enterSubPage(link);
   });
@@ -1594,6 +2226,112 @@
   const editorPane = document.getElementById('editorPane');
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let navBusy = false;
+
+  // 进出子页面的音效：Web Audio 现场合成，不带音频文件。要跟翻页动画一样
+  // "缓慢、优雅"，所以不用短促的"叮"，而是一段慢慢浮起来的柔和和弦。
+  // 整体压在低音区、音色偏闷，只当一声低沉的提示，不抢注意力：
+  //   · 四个音（A 大调，低一个八度：A2 E3 A3 C#4）依次缓缓淡入，每个音两只
+  //     略微走调的正弦波叠在一起，有一点合唱般的厚度；
+  //   · 低通滤波器跟着动画方向慢慢打开（进入＝声音由闷变亮、像推开一扇门）
+  //     或慢慢合上（返回＝由亮变暗、退回原处），和弦顺序也一上一下；
+  //   · 一缕同样缓起缓落的"气息"噪声铺在底下；
+  //   · 全部过一层自己生成的混响，尾巴拖长约一秒半，收得干净不突兀。
+  // buildNavSound 只往给定的 ctx/dest 上搭音频图，实时播放和离线渲染共用。
+  // BEGIN buildNavSound
+  function buildNavSound(ctx, dest, dir, t) {
+    const going = dir === 'in';
+    const sr = ctx.sampleRate;
+
+    // 混响：两声道、指数衰减的噪声当冲激响应。
+    const irLen = Math.ceil(sr * 2.2);
+    const ir = ctx.createBuffer(2, irLen, sr);
+    for (let c = 0; c < 2; c++) {
+      const d = ir.getChannelData(c);
+      for (let i = 0; i < irLen; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / irLen, 3.2);
+    }
+    const verb = ctx.createConvolver();
+    verb.buffer = ir;
+    const wet = ctx.createGain();
+    wet.gain.value = 0.32;
+    const dry = ctx.createGain();
+    dry.gain.value = 0.7;
+    verb.connect(wet).connect(dest);
+    dry.connect(dest);
+    const bus = ctx.createGain();
+    bus.connect(dry);
+    bus.connect(verb);
+
+    // 主音色：低通从闷到亮（进入）或从亮到闷（返回），整段 0.9 秒慢慢扫。
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.value = 0.7;
+    lp.frequency.setValueAtTime(going ? 260 : 1300, t);
+    lp.frequency.exponentialRampToValueAtTime(going ? 1300 : 240, t + 0.9);
+    lp.connect(bus);
+
+    const chord = [110, 164.81, 220, 277.18];
+    const order = going ? chord : chord.slice().reverse();
+    order.forEach((f, i) => {
+      const st = t + i * 0.11;
+      const peak = 0.16 - i * 0.025;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, st);
+      g.gain.exponentialRampToValueAtTime(peak, st + 0.28);   // 缓起
+      g.gain.setTargetAtTime(0.0001, st + 0.38, 0.32);         // 缓落
+      g.connect(lp);
+      for (const cents of [-5, 5]) {
+        const o = ctx.createOscillator();
+        o.type = 'sine';
+        o.frequency.value = f;
+        o.detune.value = cents;
+        // 进入时每个音轻轻往上滑一点、返回时往下，像在跟着画面移动。
+        o.detune.linearRampToValueAtTime(cents + (going ? 12 : -12), st + 1.2);
+        o.connect(g);
+        o.start(st);
+        o.stop(st + 2);
+      }
+    });
+
+    // 气息：带通噪声，跟和弦一起缓起缓落，频率方向同滤波器。
+    const nLen = 1.3;
+    const nb = ctx.createBuffer(1, Math.ceil(sr * nLen), sr);
+    const nd = nb.getChannelData(0);
+    for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+    const noise = ctx.createBufferSource();
+    noise.buffer = nb;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 0.9;
+    bp.frequency.setValueAtTime(going ? 300 : 900, t);
+    bp.frequency.exponentialRampToValueAtTime(going ? 900 : 280, t + 1.0);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, t);
+    ng.gain.exponentialRampToValueAtTime(0.025, t + 0.35);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + nLen);
+    noise.connect(bp).connect(ng).connect(bus);
+    noise.start(t);
+    noise.stop(t + nLen);
+
+    return 3.2; // 连混响尾巴在内的总时长（秒）
+  }
+  // END buildNavSound
+
+  let audioCtx = null;
+  function playNavSound(dir) {
+    try {
+      if (!audioCtx) audioCtx = new AudioContext();
+      const ctx = audioCtx;
+      if (ctx.state === 'suspended') ctx.resume();
+      const master = ctx.createGain();
+      master.gain.value = dir === 'in' ? 0.6 : 0.5;
+      master.connect(ctx.destination);
+      const dur = buildNavSound(ctx, master, dir, ctx.currentTime + 0.01);
+      // 全部播完把总线摘掉，不在音频图里越积越多。
+      setTimeout(() => master.disconnect(), dur * 1000 + 200);
+    } catch (err) {
+      console.warn('音效播放失败', err);
+    }
+  }
 
   function setView(id) {
     const target = state.notes.find((n) => n.id === id);
@@ -1639,6 +2377,7 @@
   async function navigateTo(id, dir, fromLink) {
     if (navBusy || id === state.viewId) return;
     const fromId = state.viewId;
+    playNavSound(dir);
     if (reduceMotion.matches || editorWrap.style.display === 'none') { setView(id); return; }
     navBusy = true;
     try {
