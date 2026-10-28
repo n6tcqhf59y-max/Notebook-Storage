@@ -1442,6 +1442,115 @@
     else if (!e.shiftKey) document.execCommand('insertText', false, '  ');
   });
 
+  // --- 随手算：打 "11+22"（或 "11+22="）光标后面浮出灰色的 "= 33"，按 Tab 写进正文 ---
+  // 支持 + - * / ^ 括号 百分号，× ÷ x 和全角符号也认。自己写的小解析器，不用 eval。
+  // 只看光标所在行、光标前面紧挨着的那段算式；光标后面紧跟数字/符号（在算式中间）不弹。
+  // 日期 2026-10-28、电话 138-1234-5678 这种长得像减法的不算。Esc 收起，再打字又会出来。
+
+  const calcGhost = document.createElement('div');
+  calcGhost.className = 'calc-ghost';
+  document.body.appendChild(calcGhost);
+  let calcPending = null; // { insert } —— 当前浮着的结果，Tab 时写进去
+  let calcDismissed = false;
+
+  function calcEval(src) {
+    const s = src
+      .replace(/[×xX＊]/g, '*').replace(/[÷／]/g, '/').replace(/＋/g, '+').replace(/[－—]/g, '-')
+      .replace(/（/g, '(').replace(/）/g, ')').replace(/％/g, '%').replace(/\s+/g, '');
+    const toks = s.match(/\d+\.?\d*|\.\d+|[-+*/^()%]/g);
+    if (!toks || toks.join('') !== s) return null;
+    let i = 0, binOps = 0;
+    const peek = () => toks[i];
+    const num = (t) => t !== undefined && /^[\d.]/.test(t);
+    function expr() {
+      let v = term();
+      while (peek() === '+' || peek() === '-') { const op = toks[i++]; binOps++; const r = term(); v = op === '+' ? v + r : v - r; }
+      return v;
+    }
+    function term() {
+      let v = power();
+      while (peek() === '*' || peek() === '/') { const op = toks[i++]; binOps++; const r = power(); v = op === '*' ? v * r : v / r; }
+      return v;
+    }
+    function power() {
+      const v = unary();
+      if (peek() === '^') { i++; binOps++; return Math.pow(v, power()); }
+      return v;
+    }
+    function unary() {
+      if (peek() === '-') { i++; return -unary(); }
+      if (peek() === '+') { i++; return unary(); }
+      let v;
+      if (num(peek())) v = parseFloat(toks[i++]);
+      else if (peek() === '(') { i++; v = expr(); if (toks[i++] !== ')') throw 0; }
+      else throw 0;
+      while (peek() === '%') { i++; v /= 100; }
+      return v;
+    }
+    try {
+      const v = expr();
+      if (i !== toks.length || !binOps || !isFinite(v)) return null;
+      return String(Number(v.toPrecision(12))); // 0.1+0.2 显示 0.3 而不是 0.30000000000000004
+    } catch { return null; }
+  }
+
+  function hideCalcGhost() {
+    calcPending = null;
+    calcGhost.classList.remove('show');
+  }
+
+  function updateCalcGhost() {
+    const sel = window.getSelection();
+    if (calcDismissed || !sel.rangeCount || !sel.isCollapsed || document.activeElement !== editor) return hideCalcGhost();
+    const node = sel.anchorNode;
+    if (!node || node.nodeType !== 3 || !editor.contains(node)) return hideCalcGhost();
+    if (node.parentElement.closest('.code-box, .sub-link')) return hideCalcGhost();
+    // 光标后面紧跟着数字或运算符＝在算式中间，或者结果已经写过了（"11+22=33" 里点到 = 后面）
+    if (/^\s*[\d.+\-*/×÷^=＝（）()%]/.test(node.data.slice(sel.anchorOffset))) return hideCalcGhost();
+    // 往前把同一行里相邻的文字节点拼起来（加粗等行内标签会把一行切成好几个节点）
+    let before = node.data.slice(0, sel.anchorOffset);
+    for (let p = node.previousSibling; p && p.nodeType === 3; p = p.previousSibling) before = p.data + before;
+    const eq = before.match(/\s*[=＝]\s*$/);
+    let body = eq ? before.slice(0, -eq[0].length) : before;
+    if (!eq && /\s$/.test(body)) return hideCalcGhost(); // 打完算式又敲了空格＝已经往下写了
+    const m = body.match(/[\d.+\-*/×÷xX^()（）＋－＊／％%\s]+$/);
+    if (!m) return hideCalcGhost();
+    const expr = m[0].replace(/^[\s+*/×÷xX^)）＋＊／%％.]+/, '').trim();
+    if (!/^[-(（\d]/.test(expr) || !/\d[%％)）]*$/.test(expr)) return hideCalcGhost();
+    if (/^\d{2,4}([-/.])\d{1,2}\1\d{1,2}$/.test(expr) || /^\d+(-\d+){2,}$/.test(expr)) return hideCalcGhost();
+    const result = calcEval(expr);
+    if (result === null) return hideCalcGhost();
+
+    const spaced = /\s/.test(expr);
+    const insert = eq ? (/\s$/.test(eq[0]) || !spaced ? result : ' ' + result) : (spaced ? ` = ${result}` : `=${result}`);
+    const rect = sel.getRangeAt(0).getClientRects()[0];
+    if (!rect) return hideCalcGhost();
+    const cs = getComputedStyle(node.parentElement);
+    calcGhost.style.font = `${cs.fontWeight} ${cs.fontSize} / ${rect.height}px ${cs.fontFamily}`;
+    calcGhost.style.left = `${rect.right}px`;
+    calcGhost.style.top = `${rect.top}px`;
+    calcGhost.innerHTML = '';
+    calcGhost.append(insert, Object.assign(document.createElement('span'), { className: 'k', textContent: 'Tab' }));
+    calcPending = { insert };
+    calcGhost.classList.add('show');
+  }
+
+  editor.addEventListener('input', () => { calcDismissed = false; updateCalcGhost(); });
+  document.addEventListener('selectionchange', updateCalcGhost);
+  editor.addEventListener('scroll', updateCalcGhost);
+  editor.addEventListener('blur', hideCalcGhost);
+  window.addEventListener('resize', updateCalcGhost);
+
+  editor.addEventListener('keydown', (e) => {
+    if (!calcPending || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    if (e.key === 'Escape') { e.preventDefault(); calcDismissed = true; hideCalcGhost(); return; }
+    if (e.key !== 'Tab') return;
+    e.preventDefault();
+    const { insert } = calcPending;
+    hideCalcGhost();
+    document.execCommand('insertText', false, insert); // 走 execCommand，Ctrl+Z 能撤销，也会触发存盘
+  });
+
   // --- 序号接龙：一行以 "1." 开头，回车后下一行自动带上 "2."；在空的一条上再回车
   // 就收尾。删掉其中一行，同一串的序号自动从 1 重排。
   // "行"按屏幕上看到的算：<br> 和块级元素（<div>/<p>/标题…）都是分界，
