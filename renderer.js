@@ -419,7 +419,15 @@
     return row;
   }
 
+  // 整份重建会先把列表清空，内容高度归零的那一下 scrollTop 被夹回 0——
+  // 翻到底下点收纳区里的一条，列表就弹回第一行。重建前记下、建完放回去。
   function renderList(filter) {
+    const keepScroll = noteList.scrollTop;
+    buildList(filter);
+    noteList.scrollTop = keepScroll;
+  }
+
+  function buildList(filter) {
     noteList.innerHTML = '';
     const q = (filter || '').trim().toLowerCase();
     const textOf = (n) => ((n.heading || '') + ' ' + (n.content || '').replace(/<[^>]+>/g, ' ')).toLowerCase();
