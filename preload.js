@@ -26,3 +26,9 @@ contextBridge.exposeInMainWorld('winAPI', {
   toggleMaximize: () => ipcRenderer.send('win:toggleMaximize'),
   close: () => ipcRenderer.send('win:close'),
 });
+
+contextBridge.exposeInMainWorld('appAPI', {
+  // 任务栏 / 桌面小家右键"新建笔记"：已开着时主进程推过来；刚启动带参数的那次用 takePendingNewNote 取
+  onNewNote: (fn) => ipcRenderer.on('app:new-note', () => fn()),
+  takePendingNewNote: () => ipcRenderer.invoke('app:takePendingNewNote'),
+});

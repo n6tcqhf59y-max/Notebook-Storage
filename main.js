@@ -779,7 +779,41 @@ ipcMain.on('win:toggleMaximize', () => {
 });
 ipcMain.on('win:close', () => win && !win.isDestroyed() && win.close());
 
-app.whenReady().then(() => {
+// --- 从外面直接新建笔记 ----------------------------------------------------------
+// 任务栏 / 开始菜单上右键笔记收纳的图标有一项"新建笔记"（跳转列表），桌面小家里右键它的图标
+// 也是同一个启动参数：带 --new-note 启动 = 打开并立刻新建一条。单实例：已经开着就把参数转给开着的那个。
+const NEW_NOTE_ARG = '--new-note';
+let pendingNewNote = process.argv.includes(NEW_NOTE_ARG);
+function requestNewNote() {
+  if (!win || win.isDestroyed()) { pendingNewNote = true; return; }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  win.webContents.send('app:new-note');
+}
+// 渲染进程载入完数据后来取：启动时带着参数的那一次，窗口还没载好，推送会丢
+ipcMain.handle('app:takePendingNewNote', () => { const p = pendingNewNote; pendingNewNote = false; return p; });
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) app.quit();
+app.on('second-instance', (_e, argv) => {
+  if (argv.includes(NEW_NOTE_ARG)) { requestNewNote(); return; }
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+});
+
+if (gotLock) app.whenReady().then(() => {
+  // 开发态 execPath 是 electron.exe，要把应用目录一起带上；打包后 execPath 就是本程序
+  app.setUserTasks([{
+    program: process.execPath,
+    arguments: app.isPackaged ? NEW_NOTE_ARG : `"${app.getAppPath()}" ${NEW_NOTE_ARG}`,
+    iconPath: process.execPath,
+    iconIndex: 0,
+    title: '新建笔记',
+    description: '打开笔记收纳并新建一条笔记',
+  }]);
   watchRemote();
   createWindow();
   watchDisplays();

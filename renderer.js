@@ -37,26 +37,17 @@
   // 刚新建的文件夹 id，只在建出来那一次渲染里播"落进来"的动画。
   let justAddedFolder = null;
 
-  const DAY_MS = 24 * 3600 * 1000;
-  // 收纳区的保留期。计时从**收纳那一刻**（archivedAt）开始，而不是从最后一次
-  // 编辑开始——否则一条三个月前写的笔记今天刚收进去，下一次扫描就没了。
-  const ARCHIVE_KEEP_MS = 7 * DAY_MS;
-  // 收纳区是否折叠。只存在于运行期、不落盘：每次打开都从收起状态开始，
-  // 收纳区本来就不该抢主列表的注意力。
-  let archiveCollapsed = true;
-  // 点 toggle 展开的那一次要放"铺开"动画，其余触发 renderList 的场景
-  // （搜索打字、autosave 定时重渲染）不用——一次性标记位，renderList
-  // 读完就自己清掉。收起动画在点开始时就播完了，不需要类似标记。
-  let dealArchive = false;
-  // 收起动画播放期间锁住 toggle，防止连点导致两轮动画和两次 setTimeout
-  // 打架。
-  let archiveAnimating = false;
-
-  // 还能待几天。用向上取整，这样刚收进去显示的是"还剩 7 天"而不是 6 天。
-  function daysLeft(note) {
-    if (typeof note.archivedAt !== 'number') return 7;
-    return Math.max(0, Math.ceil((ARCHIVE_KEEP_MS - (Date.now() - note.archivedAt)) / DAY_MS));
-  }
+  // "未分类"不是真文件夹，但在列表里当成排在最前面的一个分组：不能改名、不能删，
+  // 折叠状态存在设置里（unfiledCollapsed）。
+  const UNFILED_ID = '__unfiled__';
+  const UNFILED = { id: UNFILED_ID, name: '未分类', collapsed: false };
+  // 点了 ✓ 隐藏的文本（note.archived）留在原来的分组里，收在分组最上面的"已隐藏 N 个"后面。
+  // 哪些分组把隐藏区展开着只存在于运行期、不落盘：每次打开都是收起的。
+  const hiddenOpen = new Set();
+  // 刚展开的那一次要放"铺开"动画，跟 dealFolders 同理，按分组 id 区分。
+  const dealHidden = new Set();
+  // 隐藏区收起动画播放期间锁住对应分组的 toggle，防止连点。
+  const hiddenAnimating = new Set();
 
   function scheduleSave() {
     if (saveTimer) clearTimeout(saveTimer);
@@ -225,6 +216,8 @@
     if (type === 'note') {
       const note = state.notes.find((n) => n.id === id);
       if (!note) return;
+      addItem(note.archived ? '取消隐藏' : '隐藏', () => toggleHidden(id));
+      addSep();
       if (state.folders.length) {
         for (const f of state.folders) {
           if (note.folderId === f.id) continue;
@@ -288,9 +281,11 @@
       addItem('粘贴为纯文本', () => pasteFromMenu(range || caret, true));
     } else if (type === 'folder') {
       addItem('在此新建文本', () => createNote(id));
-      addItem('重命名…', () => openFolderDlg({ mode: 'rename', folderId: id }));
-      addSep();
-      addItem('删除文件夹', () => deleteFolder(id), true);
+      if (id !== UNFILED_ID) {
+        addItem('重命名…', () => openFolderDlg({ mode: 'rename', folderId: id }));
+        addSep();
+        addItem('删除文件夹', () => deleteFolder(id), true);
+      }
     }
 
     placeCtxMenu(x, y);
@@ -329,11 +324,11 @@
     ctxMenu.classList.add('ctx-pop');
   }
 
-  function buildRow(note, isArchived) {
+  function buildRow(note, isHidden) {
     const row = document.createElement('div');
     row.className = 'note-row'
       + (note.id === state.selectedId ? ' on' : '')
-      + (isArchived ? ' archived' : '');
+      + (isHidden ? ' archived' : '');
     row.dataset.id = note.id;
     row.draggable = true;
 
@@ -351,16 +346,6 @@
     timeEl.className = 'note-time';
     timeEl.textContent = formatTime(note.updatedAt);
 
-    // 到期是静默删除的，所以剩余天数必须一直摆在明面上，
-    // 否则东西哪天没的用户完全无从察觉。
-    if (isArchived) {
-      const left = daysLeft(note);
-      const leftEl = document.createElement('span');
-      leftEl.className = 'note-left' + (left <= 1 ? ' soon' : '');
-      leftEl.textContent = `· 还剩 ${left} 天`;
-      timeEl.appendChild(leftEl);
-    }
-
     main.appendChild(titleEl);
     main.appendChild(timeEl);
 
@@ -373,7 +358,7 @@
     const btnPin = document.createElement('button');
     btnPin.className = 'note-pin';
     btnPin.textContent = '✓';
-    btnPin.title = isArchived ? '移出收纳' : '收纳';
+    btnPin.title = isHidden ? '取消隐藏' : '隐藏';
     btns.appendChild(btnX);
     btns.appendChild(btnPin);
 
@@ -385,7 +370,7 @@
     // 按钮上的点击不能冒泡成"选中这一行"：删掉之后再去选它没有意义，
     // 收纳后行会换个位置，选中态跟着跳也很怪。
     btnX.addEventListener('click', (e) => { e.stopPropagation(); removeNote(note.id); });
-    btnPin.addEventListener('click', (e) => { e.stopPropagation(); toggleArchive(note.id); });
+    btnPin.addEventListener('click', (e) => { e.stopPropagation(); toggleHidden(note.id); });
     // 标题现在活在编辑器面板的第一行输入框里，双击这里就是跳过去改，
     // 不再就地弹一个输入框出来。
     titleEl.addEventListener('dblclick', (e) => {
@@ -443,10 +428,9 @@
     const match = (n) => !q || subtreeHas(n);
 
     const sorted = state.notes.filter((n) => !n.parentId).sort((a, b) => b.updatedAt - a.updatedAt);
-    const active = sorted.filter((n) => !n.archived && match(n));
-    const archived = sorted.filter((n) => n.archived && match(n));
+    const shown = sorted.filter(match);
 
-    if (active.length === 0 && archived.length === 0) {
+    if (shown.length === 0 && (q || sorted.length === 0)) {
       const empty = document.createElement('div');
       empty.className = 'sb-empty';
       empty.textContent = sorted.length === 0 ? '还没有文本' : '没有匹配的结果';
@@ -454,95 +438,21 @@
       return;
     }
 
-    // 收纳区块摆在列表最底下——排在"未分类"之后，翻到底才碰得到，
-    // 不占常驻区上面的位置。
-    const shouldDeal = dealArchive;
-    dealArchive = false;
-    function renderArchiveBlock() {
-      if (!archived.length) return;
-      // 搜索有命中就强制展开：搜了半天却因为收纳区收着而看不到结果，
-      // 用户只会以为没搜到。
-      const collapsed = archiveCollapsed && !q;
-      const toggle = document.createElement('div');
-      toggle.className = 'arch-toggle' + (collapsed ? '' : ' open');
-      toggle.innerHTML = collapsed
-        ? `<span class="arch-dots">•••</span><span class="arch-count">还有 ${archived.length} 个</span>`
-        : `<span class="arch-dots">▴</span><span class="arch-count">收起</span>`;
-      toggle.addEventListener('click', () => {
-        if (archiveAnimating) return;
-        if (archiveCollapsed) {
-          archiveCollapsed = false;
-          dealArchive = true;
-          renderList(searchInput.value);
-          return;
-        }
-        // 收起：先让已经铺在页面上的收纳行自己卷回去，动画播完了再收窄
-        // 重渲染——不是瞬间把整块从 DOM 里拔掉。
-        const rows = [...noteList.querySelectorAll('.note-row.archived')];
-        if (!rows.length) {
-          archiveCollapsed = true;
-          renderList(searchInput.value);
-          return;
-        }
-        archiveAnimating = true;
-        collapseRows(rows, () => {
-          archiveAnimating = false;
-          archiveCollapsed = true;
-          renderList(searchInput.value);
-        });
-      });
-      noteList.appendChild(toggle);
-
-      if (!collapsed) {
-        const divide = document.createElement('div');
-        divide.className = 'arch-divide';
-        divide.textContent = '收纳区 · 到期自动清理';
-        noteList.appendChild(divide);
-        const rows = archived.map((note) => buildRow(note, true));
-        noteList.appendChild(buildGroup(rows));
-        if (shouldDeal) dealRows(rows);
-      }
-    }
-
-    // 没建过文件夹的人完全看不出这里多了什么——照旧铺平列表。
-    // 建了文件夹之后才分组：每个文件夹一块，剩下没归类的排在
-    // "未分类" 分隔线下面。
-    if (!state.folders.length) {
-      noteList.appendChild(buildGroup(active.map((note) => buildRow(note, false))));
-      renderArchiveBlock();
-      return;
-    }
-
+    // "未分类"当成排在最前面的一个分组，后面才是用户建的文件夹。
+    // 隐藏的文本（archived）也在各自分组里，由 buildFolderGroup 收到分组最上面。
     const byFolder = new Map(state.folders.map((f) => [f.id, []]));
     const unfiled = [];
-    for (const note of active) {
+    for (const note of shown) {
       const bucket = note.folderId && byFolder.has(note.folderId) ? byFolder.get(note.folderId) : null;
       if (bucket) bucket.push(note);
       else unfiled.push(note);
     }
 
+    noteList.appendChild(buildFolderGroup(UNFILED, unfiled, q));
     const folders = state.folders.slice().sort((a, b) => a.createdAt - b.createdAt);
     for (const folder of folders) {
       noteList.appendChild(buildFolderGroup(folder, byFolder.get(folder.id) || [], q));
     }
-
-    const unfiledDivide = document.createElement('div');
-    unfiledDivide.className = 'unfiled-divide';
-    unfiledDivide.textContent = '未分类';
-    unfiledDivide.addEventListener('dragover', (e) => {
-      if (!draggingNoteId) return;
-      e.preventDefault();
-      unfiledDivide.classList.add('drop-target');
-    });
-    unfiledDivide.addEventListener('dragleave', () => unfiledDivide.classList.remove('drop-target'));
-    unfiledDivide.addEventListener('drop', (e) => {
-      e.preventDefault();
-      unfiledDivide.classList.remove('drop-target');
-      if (draggingNoteId) moveNoteToFolder(draggingNoteId, null);
-    });
-    noteList.appendChild(unfiledDivide);
-    noteList.appendChild(buildGroup(unfiled.map((note) => buildRow(note, false))));
-    renderArchiveBlock();
   }
 
   // 一串文本行装进同一个容器，:first-child 才能把第一行顶上的细线去掉。
@@ -558,10 +468,11 @@
   function buildFolderGroup(folder, notes, q) {
     // 搜索有命中时强制展开，跟收纳区一个道理：收着的文件夹会让用户
     // 以为搜索没搜到。
+    const isUnfiled = folder.id === UNFILED_ID;
     const collapsed = !!folder.collapsed && !q;
 
     const wrap = document.createElement('div');
-    wrap.className = 'folder-group'
+    wrap.className = 'folder-group' + (isUnfiled ? ' unfiled' : '')
       + (collapsed ? ' collapsed' : '')
       + (justAddedFolder === folder.id ? ' just-added' : '');
     wrap.dataset.id = folder.id;
@@ -577,6 +488,7 @@
     const nameEl = document.createElement('span');
     nameEl.className = 'folder-name';
     nameEl.textContent = folder.name || '未命名文件夹';
+    if (isUnfiled) nameEl.title = '';
 
     const countEl = document.createElement('span');
     countEl.className = 'folder-count';
@@ -585,7 +497,7 @@
     const plus = document.createElement('button');
     plus.className = 'folder-plus';
     plus.textContent = '＋';
-    plus.title = '在这个文件夹里新建文本';
+    plus.title = isUnfiled ? '新建文本' : '在这个文件夹里新建文本';
 
     row.appendChild(caret);
     row.appendChild(nameEl);
@@ -598,10 +510,10 @@
     });
     plus.addEventListener('click', (e) => {
       e.stopPropagation();
-      createNote(folder.id);
+      createNote(isUnfiled ? undefined : folder.id);
     });
     row.addEventListener('dblclick', (e) => {
-      if (e.target.closest('.folder-plus')) return;
+      if (isUnfiled || e.target.closest('.folder-plus')) return;
       e.stopPropagation();
       openFolderDlg({ mode: 'rename', folderId: folder.id });
     });
@@ -621,17 +533,53 @@
     row.addEventListener('drop', (e) => {
       e.preventDefault();
       row.classList.remove('drop-target');
-      if (draggingNoteId) moveNoteToFolder(draggingNoteId, folder.id);
+      if (draggingNoteId) moveNoteToFolder(draggingNoteId, isUnfiled ? null : folder.id);
     });
     attachTooltip(nameEl, () => folder.name || '未命名文件夹');
 
     wrap.appendChild(row);
 
-    const group = buildGroup(collapsed ? [] : notes.map((note) => buildRow(note, false)));
-    if (!collapsed && !notes.length) {
+    // 隐藏的排在分组最前面：先是"已隐藏 N 个"一行，点开后隐藏的文本在上、一条分隔线、正常的在下。
+    const hidden = notes.filter((n) => n.archived);
+    const live = notes.filter((n) => !n.archived);
+    const open = hiddenOpen.has(folder.id) || (!!q && hidden.length > 0);
+    const hiddenRows = open ? hidden.map((note) => buildRow(note, true)) : [];
+    const rows = collapsed ? [] : [...hiddenRows, ...live.map((note) => buildRow(note, false))];
+    const group = buildGroup(rows);
+    if (!collapsed && hidden.length) {
+      const toggle = document.createElement('div');
+      toggle.className = 'arch-toggle' + (open ? ' open' : '');
+      toggle.innerHTML = open
+        ? '<span class="arch-dots">▴</span><span class="arch-count">收起已隐藏</span>'
+        : `<span class="arch-dots">•••</span><span class="arch-count">已隐藏 ${hidden.length} 个</span>`;
+      toggle.addEventListener('click', () => {
+        if (q || hiddenAnimating.has(folder.id)) return;
+        if (!open) {
+          hiddenOpen.add(folder.id);
+          dealHidden.add(folder.id);
+          renderList(searchInput.value);
+          return;
+        }
+        // 收起：隐藏的几行先自己卷回去，动画播完再重渲染。
+        hiddenAnimating.add(folder.id);
+        collapseRows([...wrap.querySelectorAll('.note-row.archived')], () => {
+          hiddenAnimating.delete(folder.id);
+          hiddenOpen.delete(folder.id);
+          renderList(searchInput.value);
+        });
+      });
+      group.insertBefore(toggle, group.firstChild);
+      if (open) {
+        const divide = document.createElement('div');
+        divide.className = 'arch-divide';
+        divide.textContent = '以上为已隐藏';
+        group.insertBefore(divide, group.children[1 + hiddenRows.length] || null);
+      }
+    }
+    if (!collapsed && !live.length && !open) {
       const empty = document.createElement('div');
       empty.className = 'folder-empty';
-      empty.textContent = '空文件夹 · 把文本拖到上面放进来';
+      empty.textContent = hidden.length ? '没有显示的文本' : isUnfiled ? '没有未分类的文本' : '空文件夹 · 把文本拖到上面放进来';
       group.appendChild(empty);
     }
     wrap.appendChild(group);
@@ -643,6 +591,10 @@
       queueMicrotask(() => dealRows(rows));
     }
     dealFolders.delete(folder.id);
+    if (dealHidden.has(folder.id)) {
+      dealHidden.delete(folder.id);
+      queueMicrotask(() => dealRows(hiddenRows));
+    }
 
     return wrap;
   }
@@ -651,7 +603,7 @@
   // 文件夹板里，而不是从板子底下塌掉。箭头在点下去那一刻就转（.folding），
   // collapsed 等最后一行走完才翻。动画中途再点一次＝撤销这次收起。
   function toggleFolder(id) {
-    const folder = state.folders.find((f) => f.id === id);
+    const folder = id === UNFILED_ID ? UNFILED : state.folders.find((f) => f.id === id);
     if (!folder) return;
     const wrap = noteList.querySelector(`.folder-group[data-id="${id}"]`);
 
@@ -665,7 +617,7 @@
     if (folder.collapsed) {
       folder.collapsed = false;
       dealFolders.add(id);
-      scheduleSave();
+      saveFolderState(folder);
       renderList(searchInput.value);
       return;
     }
@@ -673,7 +625,7 @@
     const rows = wrap ? [...wrap.querySelectorAll('.note-row')] : [];
     if (!rows.length) {
       folder.collapsed = true;
-      scheduleSave();
+      saveFolderState(folder);
       renderList(searchInput.value);
       return;
     }
@@ -681,10 +633,16 @@
     const t = collapseRows(rows.slice().reverse(), () => {
       folderAnimating.delete(id);
       folder.collapsed = true;
-      scheduleSave();
+      saveFolderState(folder);
       renderList(searchInput.value);
     });
     folderAnimating.set(id, t);
+  }
+
+  // 真文件夹的折叠状态跟着笔记数据存；"未分类"不在数据里，存进设置。
+  function saveFolderState(folder) {
+    if (folder.id !== UNFILED_ID) { scheduleSave(); return; }
+    window.settingsAPI.save({ unfiledCollapsed: !!folder.collapsed }).catch((err) => console.error('保存设置失败', err));
   }
 
   function createFolder(name) {
@@ -1071,29 +1029,25 @@
 
   // --- 收纳 / 删除 ------------------------------------------------------------
 
-  function toggleArchive(id) {
+  function toggleHidden(id) {
     const note = state.notes.find((n) => n.id === id);
     if (!note) return;
-    const archiving = !note.archived;
+    const hiding = !note.archived;
 
     const commit = () => {
-      if (archiving) {
-        note.archived = true;
-        note.archivedAt = Date.now();
-      } else {
-        delete note.archived;
-        delete note.archivedAt;
-      }
-      // 刻意不动 updatedAt：收纳是整理动作而不是编辑，改了会把这条顶到列表最前面。
+      // 隐藏 / 取消隐藏都不动分组（folderId），取消隐藏就是回到原来的分组里。
+      if (hiding) note.archived = true; else delete note.archived;
+      delete note.archivedAt;
+      // 刻意不动 updatedAt：这是整理动作而不是编辑，改了会把这条顶到分组最前面。
       scheduleSave();
       renderList(searchInput.value);
       renderEditor();
     };
 
-    // 只有"收进折叠着的收纳区"这一种情况才需要播放离场动画——那一行会
-    // 从常驻区消失、缩进"还有 N 个"里；收纳区已展开、或者是移出收纳，
-    // 行本来就还在看得见的地方，直接重渲染就行，不用假装它飞走了。
-    const row = archiving && archiveCollapsed
+    // 只有"它在分组里正常显示、隐藏区又是收着的"才需要离场动画——那一行会
+    // 缩进"已隐藏 N 个"里；其余情况行本来就还在看得见的地方，直接重渲染。
+    const gid = note.folderId && state.folders.some((f) => f.id === note.folderId) ? note.folderId : UNFILED_ID;
+    const row = hiding && !hiddenOpen.has(gid)
       ? noteList.querySelector(`.note-row[data-id="${id}"]`)
       : null;
     if (row) collapseRows([row], commit);
@@ -1121,33 +1075,6 @@
     renderList(searchInput.value);
     renderEditor();
   }
-
-  // 清掉收纳超过 7 天的条目。开机跑一次 + 每小时跑一次，
-  // 7 天的粒度不需要比这更密。
-  function sweepArchived() {
-    const now = Date.now();
-    const before = state.notes.length;
-    const survivors = state.notes.filter((n) => {
-      if (!n.archived) return true;
-      // 没有时间戳的（手工改过数据、或旧版本存下来的）当场补一个起点，
-      // 而不是按"已经过期"直接删掉——那等于凭一个缺失字段销毁用户数据。
-      if (typeof n.archivedAt !== 'number') { n.archivedAt = now; return true; }
-      return now - n.archivedAt < ARCHIVE_KEEP_MS;
-    });
-    state.notes = survivors;
-    pruneOrphans();
-    if (state.notes.length === before) return false;
-    if (!state.notes.some((n) => n.id === state.selectedId)) {
-      const rest = state.notes.filter((n) => !n.archived && !n.parentId).sort((a, b) => b.updatedAt - a.updatedAt);
-      state.selectedId = rest[0] ? rest[0].id : null;
-    }
-    if (!state.notes.some((n) => n.id === state.viewId)) state.viewId = state.selectedId;
-    scheduleSave();
-    renderList(searchInput.value);
-    renderEditor();
-    return true;
-  }
-  setInterval(sweepArchived, 3600000);
 
   // --- editor -----------------------------------------------------------------
 
@@ -2809,10 +2736,12 @@
     const last = settings.lastNoteId && state.notes.find((n) => n.id === settings.lastNoteId);
     if (last) state.selectedId = rootOf(last).id;
     state.viewId = last ? last.id : state.selectedId;
+    UNFILED.collapsed = !!settings.unfiledCollapsed;
     renderList('');
     renderEditor();
-    // 开机扫一次过期的收纳条目。放在首次渲染之后，这样即便清理动作
-    // 触发了重绘，用户看到的也是已经清理干净的列表。
-    sweepArchived();
+    // 带 --new-note 启动的：数据载好、列表画完再新建，不然会被后面的载入覆盖
+    window.appAPI.takePendingNewNote().then((p) => { if (p) createNote(); });
   });
+  // 已经开着时从任务栏 / 桌面小家再点"新建笔记"
+  window.appAPI.onNewNote(() => createNote());
 })();
