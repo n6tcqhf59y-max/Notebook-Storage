@@ -19,4 +19,10 @@ sh.CurrentDirectory = appDir
 ' (SW_HIDE) as the inherited startup show-state stops this app's BrowserWindow from
 ' ever showing itself (verified: process runs, renderer spawns, but no window appears).
 ' arg3 = False -> don't wait
-sh.Run """" & elecExe & """ """ & appDir & """", 1, False
+' Forward our own arguments (e.g. --new-note from the desktop's right-click menu) to the app;
+' without this the shortcut silently drops them and the app just opens.
+extra = ""
+For Each a In WScript.Arguments
+    extra = extra & " """ & a & """"
+Next
+sh.Run """" & elecExe & """ """ & appDir & """" & extra, 1, False
