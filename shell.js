@@ -140,9 +140,8 @@
   });
 
   // 新建文本时自动收起侧栏（renderer.js 的 createNote 调），收起状态照样记下来；要再看列表就单击拽动条展开。
-  // 比单击拽动条收起慢一些（body.side-slow 把宽度过渡拉长），delay 毫秒后才开始：
+  // 收起的速度跟单击拽动条一样，只是 delay 毫秒后才开始：
   // 从外面「新建笔记」进来时窗口还在弹出，两个动作叠在一起看着一闪一顿，要等窗口落定了再收。
-  const SIDE_SLOW_MS = 650;
   let collapseTimer = null;
   window.shellAPI = {
     collapseSide(delay = 0) {
@@ -150,9 +149,9 @@
       collapseTimer = setTimeout(() => {
         if (collapsed) return;
         collapsed = true;
-        document.body.classList.add('splitting', 'side-slow');
+        document.body.classList.add('splitting');
         applySide();
-        setTimeout(() => document.body.classList.remove('splitting', 'side-slow'), SIDE_SLOW_MS);
+        setTimeout(() => document.body.classList.remove('splitting'), SPLIT_FOLD_MS);
         LS.set('sideCollapsed', 1);
       }, delay);
     },

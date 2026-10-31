@@ -2757,6 +2757,6 @@
     });
   });
   // 已经开着时从任务栏 / 桌面小家再点"新建笔记"：窗口先跳到前面，落定了再收侧栏
-  const EXTERNAL_COLLAPSE_DELAY = 700;
+  const EXTERNAL_COLLAPSE_DELAY = 500;
   window.appAPI.onNewNote(() => createNote(undefined, EXTERNAL_COLLAPSE_DELAY));
 })();
