@@ -196,6 +196,8 @@
     transition: width .3s cubic-bezier(.22,.8,.24,1);
   }
   body.dragging .sidebar { transition: none; }
+  /* 新建文本时自动收起：慢一点、缓一点，时长跟 shell.js 的 SIDE_SLOW_MS 对上 */
+  body.side-slow .sidebar { transition: width .65s cubic-bezier(.45,0,.2,1); }
 
   .sb-head {
     flex: none; display: flex; align-items: center; justify-content: space-between;

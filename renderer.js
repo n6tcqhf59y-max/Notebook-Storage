@@ -2655,7 +2655,8 @@
 
   // folderId 由文件夹板上的 ＋ 传进来：新文本直接落在那个文件夹里，
   // 文件夹收着的话顺手展开，不然新建完在列表里看不见它。
-  function createNote(folderId) {
+  // collapseDelay：多久之后再收起侧栏。从外面「新建笔记」进来时要等窗口弹出落定，见 shell.js 的 collapseSide。
+  function createNote(folderId, collapseDelay = 120) {
     const now = Date.now();
     const note = {
       id: crypto.randomUUID(),
@@ -2677,7 +2678,7 @@
     renderEditor();
     editorHeading.focus();
     // 新建完要写字，侧栏的分组列表先收起来让出位置
-    if (window.shellAPI) window.shellAPI.collapseSide();
+    if (window.shellAPI) window.shellAPI.collapseSide(collapseDelay);
   }
 
   btnNew.addEventListener('click', () => createNote());
@@ -2742,8 +2743,20 @@
     renderList('');
     renderEditor();
     // 带 --new-note 启动的：数据载好、列表画完再新建，不然会被后面的载入覆盖
-    window.appAPI.takePendingNewNote().then((p) => { if (p) createNote(); });
+    // 刚启动：窗口这时多半还没显示出来，等它可见了再多停一会儿才收侧栏
+    window.appAPI.takePendingNewNote().then((p) => {
+      if (!p) return;
+      createNote(undefined, 99999);
+      const go = () => window.shellAPI && window.shellAPI.collapseSide(EXTERNAL_COLLAPSE_DELAY);
+      if (document.visibilityState === 'visible') go();
+      else document.addEventListener('visibilitychange', function once() {
+        if (document.visibilityState !== 'visible') return;
+        document.removeEventListener('visibilitychange', once);
+        go();
+      });
+    });
   });
-  // 已经开着时从任务栏 / 桌面小家再点"新建笔记"
-  window.appAPI.onNewNote(() => createNote());
+  // 已经开着时从任务栏 / 桌面小家再点"新建笔记"：窗口先跳到前面，落定了再收侧栏
+  const EXTERNAL_COLLAPSE_DELAY = 700;
+  window.appAPI.onNewNote(() => createNote(undefined, EXTERNAL_COLLAPSE_DELAY));
 })();
