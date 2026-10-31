@@ -139,6 +139,19 @@
     drag = null;
   });
 
+  // 新建文本时自动收起侧栏（renderer.js 的 createNote 调）：跟单击拽动条收起是同一个动效，
+  // 收起状态照样记下来；要再看列表就单击拽动条展开。
+  window.shellAPI = {
+    collapseSide() {
+      if (collapsed) return;
+      collapsed = true;
+      document.body.classList.add('splitting');
+      applySide();
+      setTimeout(() => document.body.classList.remove('splitting'), SPLIT_FOLD_MS);
+      LS.set('sideCollapsed', 1);
+    },
+  };
+
   // --- 字体缩放 -----------------------------------------------------------
   let fontScale = Math.min(FONT_MAX, Math.max(FONT_MIN, LS.get('fontScale', 1)));
   function applyFont() {

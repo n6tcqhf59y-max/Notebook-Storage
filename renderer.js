@@ -2676,6 +2676,8 @@
     renderList(searchInput.value);
     renderEditor();
     editorHeading.focus();
+    // 新建完要写字，侧栏的分组列表先收起来让出位置
+    if (window.shellAPI) window.shellAPI.collapseSide();
   }
 
   btnNew.addEventListener('click', () => createNote());
