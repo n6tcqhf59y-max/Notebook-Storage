@@ -491,8 +491,8 @@
      着从"上边"挪到"下边"，隔开的是它下面的常驻区。 */
   .arch-toggle {
     display: flex; align-items: center; justify-content: center; gap: 8px;
-    margin: 2px 2px 8px; padding: 8px;
-    border-bottom: 1px solid rgba(255,255,255,0.08);
+    margin: 0; padding: 8px;
+    /* 跟 Dock 的 .conv-more 一样紧贴下面那一行：隔开它们的只有下一行自己的上边线，不再另留间距 */
     font-size: calc(11px * var(--fontScale)); letter-spacing: 2px;
     color: rgba(255,255,255,0.5); cursor: pointer; border-radius: 8px;
     transition: color .15s, background-color .15s;
