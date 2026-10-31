@@ -2655,8 +2655,9 @@
 
   // folderId 由文件夹板上的 ＋ 传进来：新文本直接落在那个文件夹里，
   // 文件夹收着的话顺手展开，不然新建完在列表里看不见它。
-  // collapseDelay：多久之后再收起侧栏。从外面「新建笔记」进来时要等窗口弹出落定，见 shell.js 的 collapseSide。
-  function createNote(folderId, collapseDelay = 120) {
+  // collapseDelay：只有从外面（桌面小家 / 任务栏右键「新建笔记」）进来才传，多久之后收起侧栏，
+  // 要等窗口弹出落定，见 shell.js 的 collapseSide。软件里自己点 ＋ 新建不传，侧栏不动。
+  function createNote(folderId, collapseDelay = null) {
     const now = Date.now();
     const note = {
       id: crypto.randomUUID(),
@@ -2677,8 +2678,7 @@
     renderList(searchInput.value);
     renderEditor();
     editorHeading.focus();
-    // 新建完要写字，侧栏的分组列表先收起来让出位置
-    if (window.shellAPI) window.shellAPI.collapseSide(collapseDelay);
+    if (collapseDelay != null && window.shellAPI) window.shellAPI.collapseSide(collapseDelay);
   }
 
   btnNew.addEventListener('click', () => createNote());
