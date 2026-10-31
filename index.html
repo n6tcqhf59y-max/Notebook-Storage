@@ -584,9 +584,10 @@
     font: inherit; font-size: calc(21px * var(--fontScale)); font-weight: 700;
   }
   .editor-heading::placeholder { color: rgba(255,255,255,0.26); font-weight: 400; }
-  .editor-meta { flex: none; padding: 4px 26px 0; font-size: calc(11.5px * var(--fontScale)); color: rgba(255,255,255,0.32); }
+  /* 标题区（标题 + 创建/更新时间）跟正文之间一条发丝线，两边跟正文对齐，一眼分得清哪是标题哪是正文 */
+  .editor-meta { flex: none; margin: 0 26px; padding: 4px 0 10px; border-bottom: 1px solid rgba(255,255,255,0.14); font-size: calc(11.5px * var(--fontScale)); color: rgba(255,255,255,0.32); }
   .editor {
-    flex: 1; overflow-y: auto; padding: 10px 26px 26px;
+    flex: 1; overflow-y: auto; padding: 14px 26px 26px;
     font-size: calc(14.5px * var(--fontScale)); line-height: 1.75; color: #eef1f6;
     user-select: text; cursor: text; outline: none;
   }
