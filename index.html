@@ -222,7 +222,52 @@
   .sb-search:focus { border-color: rgba(127,209,185,0.5); }
   .sb-search::placeholder { color: rgba(255,255,255,0.32); }
 
+
+  /* 侧栏两页立方体翻转：对照 桌面小家 股票插件切分组（spinGroup / .sk-lcube）
+     以及通用 .stage/.cube——只转内容，面本身不铺底色、不加暗纱或内阴影。
+     时长 0.85s、曲线 cubic-bezier(.6,0,.25,1)，半边长 = 舞台宽度/2，
+     perspective = 4 倍半边长；转完压平以免 3D 残影。 */
+  .sb-stage {
+    flex: 1; min-height: 0; position: relative; overflow: hidden;
+    perspective: calc(var(--sb-half, 130px) * 4);
+  }
+  .sb-cube {
+    position: absolute; inset: 0;
+    transform-style: preserve-3d;
+    transform: translateZ(calc(var(--sb-half, 130px) * -1)) rotateY(var(--sb-rot, 0deg));
+    transition: transform .85s cubic-bezier(.6,0,.25,1);
+  }
+  .sb-list.sb-face {
+    position: absolute; inset: 0;
+    overflow-y: auto; padding: 4px 8px 12px;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    background: transparent;
+  }
+  .sb-face:first-child { transform: rotateY(0deg) translateZ(var(--sb-half, 130px)); }
+  .sb-face:nth-child(2) { transform: rotateY(90deg) translateZ(var(--sb-half, 130px)); }
+  .sb-face:not(.front) { pointer-events: none; }
+  .sb-stage.flat { perspective: none; }
+  .sb-stage.flat .sb-cube { transform: none; transform-style: flat; transition: none; }
+  .sb-stage.flat .sb-face { transform: none; }
+  .sb-stage.flat .sb-face:not(.front) { visibility: hidden; }
+
   .sb-list { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
+
+  .unfile-drop {
+    display: none; align-items: center; justify-content: center;
+    margin: 0 0 8px; padding: 9px 10px; border-radius: 11px;
+    font-size: calc(12px * var(--fontScale));
+    color: rgba(255,255,255,0.55);
+    border: 1px dashed rgba(255,255,255,0.22);
+    background: rgba(255,255,255,0.04);
+  }
+  body.note-dragging .unfile-drop { display: flex; }
+  .unfile-drop.drop-target {
+    color: #fff;
+    border-color: rgba(127,209,185,0.65);
+    background: rgba(127,209,185,0.12);
+  }
   .sb-empty { padding: 22px 12px; color: rgba(255,255,255,0.35); font-size: calc(12.5px * var(--fontScale)); line-height: 1.7; text-align: center; }
 
   /* --- 文件夹是玻璃块，文本是细线分隔的列表 --------------------------------
@@ -357,23 +402,8 @@
   /* .folding 是收起动画还在播：行还在往外走、collapsed 还没翻，但箭头必须
      现在就转——等动画播完再转，这一下点击会显得没反应。 */
   .folder-group.collapsed .folder-caret, .folder-group.folding .folder-caret { transform: rotate(-90deg); }
-  /* 宽度只包住自己的字，数量小片才能贴着名字而不是被甩到最右边。 */
+  /* 宽度只包住自己的字，右边 hover 的 ＋ 靠 margin-left:auto 钉住。 */
   .folder-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* 折叠时文件夹里的文本看不见了，名字旁边挂一个玻璃小片报数量；展开时藏起来。 */
-  .folder-count {
-    flex: none; box-sizing: border-box;
-    min-width: calc(17px * var(--fontScale)); height: calc(17px * var(--fontScale));
-    padding: 0 calc(5px * var(--fontScale));
-    display: none; align-items: center; justify-content: center;
-    border-radius: calc(9px * var(--fontScale));
-    font-size: calc(11px * var(--fontScale)); font-weight: 800; line-height: 1; letter-spacing: .3px;
-    color: #eafff7;
-    background: linear-gradient(160deg, rgba(127,209,185,0.34), rgba(127,209,185,0.15));
-    border: 1px solid rgba(127,209,185,0.5);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.30), 0 0 8px rgba(127,209,185,0.35);
-  }
-  .folder-group.collapsed .folder-count, .folder-group.folding .folder-count { display: inline-flex; }
-  .folder-count:empty { display: none !important; }
   /* hover 才出现的 ＋：在这个文件夹里新建文本。钉在最右边。 */
   .folder-plus {
     opacity: 0; border: 0; background: transparent; color: rgba(255,255,255,0.7);
@@ -586,6 +616,18 @@
   .editor-heading::placeholder { color: rgba(255,255,255,0.26); font-weight: 400; }
   /* 标题下面一条发丝线（挂在 .editor-heading 的下边框上），创建/更新时间在线下面，两边跟正文对齐 */
   .editor-meta { flex: none; margin: 0 26px; padding: 6px 0 0; font-size: calc(11.5px * var(--fontScale)); color: rgba(255,255,255,0.32); }
+  /* 字数/行数在编辑区左下角，是 editor-wrap 里的页脚，不进正文、不进存盘 HTML。 */
+  .editor-counts {
+    flex: none;
+    margin: 0 26px;
+    padding: 6px 0 10px;
+    font-size: calc(11.5px * var(--fontScale));
+    color: rgba(255,255,255,0.32);
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+    letter-spacing: 0.02em;
+  }
   .editor {
     flex: 1; overflow-y: auto; padding: 10px 26px 26px;
     font-size: calc(14.5px * var(--fontScale)); line-height: 1.75; color: #eef1f6;
@@ -600,7 +642,22 @@
     cursor: zoom-in;
     box-shadow: 0 8px 24px rgba(0,0,0,0.35);
   }
-  .editor img.note-img.full { max-width: none; max-height: none; cursor: zoom-out; }
+  /* 放大后按比例适配当前笔记框（#editor 可视区域），不超出可见范围。高度上限 --note-img-full-max-h 由 renderer.js 随框的尺寸更新。 */
+  .editor img.note-img.full { max-width: 100%; max-height: var(--note-img-full-max-h, 100%); cursor: zoom-out; }
+
+  /* 粘贴的网页链接：浅蓝色下划线，和正文、子页面链接都分得开。真实地址放在 title 里，悬停能看见。 */
+  .editor a.note-link {
+    color: #9ec1ff;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+    text-decoration-color: rgba(158, 193, 255, 0.7);
+    cursor: pointer;
+  }
+  .editor a.note-link:hover {
+    color: #c5daff;
+    text-decoration-color: rgba(197, 218, 255, 0.95);
+  }
 
   /* 随手算：光标停在 "11+22" 后面时，旁边浮一个灰色的 "= 33"，按 Tab 才真的写进去。
      它挂在 body 上、position:fixed 跟着光标走，不进正文 DOM，所以不会被存盘。 */
@@ -654,7 +711,7 @@
   /* 右键「放进框里 / 插入一个框」：原样保留空格换行的一块圆角框，代码文字都能放。
      .code-pop 是插入那一下的淡入上浮，JS 播完就摘，不存盘。 */
   .editor .code-box {
-    margin: 8px 0; padding: 10px 12px;
+    margin: 28px 0 8px; padding: 10px 12px;
     /* 跟正文同一套字体字号——框里放的不一定是代码，也常是一段文字。 */
     font-family: inherit; font-size: inherit; line-height: inherit;
     white-space: pre-wrap; word-break: break-word; tab-size: 2;
@@ -667,6 +724,36 @@
   @keyframes codePop {
     from { opacity: 0; transform: translateY(4px) scale(.985); }
     to { opacity: 1; transform: none; }
+  }
+
+  /* 「复制」按钮浮在代码框右上角外侧，是编辑器的兄弟层，不进正文、不进存盘 HTML。 */
+  #codeBoxCopyLayer {
+    position: absolute;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 3;
+  }
+  .code-box-copy-btn {
+    position: absolute;
+    pointer-events: auto;
+    margin: 0;
+    padding: 0 11px;
+    height: 24px;
+    border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 12px;
+    background: rgba(255,255,255,0.10);
+    color: rgba(255,255,255,0.78);
+    font-size: 14px;
+    line-height: 24px;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    white-space: nowrap;
+  }
+  .code-box-copy-btn:hover {
+    background: rgba(255,255,255,0.18);
+    color: rgba(255,255,255,0.95);
   }
 
   /* 右键「加勾选框」：选中的每一行拆成一个 .chk-item，方框在前、文字在后，
@@ -857,6 +944,35 @@
   }
   .hovertip.show { opacity: 1; transform: none; visibility: visible; }
   .tip-head { white-space: pre-wrap; overflow-wrap: break-word; }
+  /* 文件夹悬停时的收纳倒计时行（跟 Claude Code 项目气泡同一套）。空 = display:none。 */
+  .tip-arch { margin-top: 4px; font-size: .84em; font-weight: 500; white-space: pre-wrap;
+    color: rgba(255,214,150,0.95); }
+  .tip-arch.calm { color: rgba(255,255,255,0.62); }
+
+  /* --- 文件夹收纳区 -----------------------------------------------------------
+     列表最底下一条分隔线式的开关「收纳 · N 个文件夹」，点开后已收纳的文件夹铺在它下面，
+     文件夹头调暗一点，一眼能看出是收起来的。 */
+  .farch-toggle {
+    display: flex; align-items: center; gap: 10px; margin: 14px 2px 8px; padding: 6px 8px;
+    font-size: calc(11px * var(--fontScale)); letter-spacing: 1px; color: rgba(255,255,255,0.5);
+    cursor: pointer; user-select: none; border-radius: 8px; transition: color .15s, background-color .15s;
+  }
+  .farch-toggle::before, .farch-toggle::after { content: ''; flex: 1; height: 1px; background: rgba(255,255,255,0.18); }
+  .farch-toggle:hover { color: #fff; background: rgba(255,255,255,0.06); }
+  .folder-group.archived-folder .folder-row { opacity: .62; }
+  .folder-group.archived-folder .folder-row:hover { opacity: 1; }
+
+  /* 自动收纳提醒：复用 .pdlg 卡片，图标换成绿色收纳盒，下面一列被收走的文件夹。 */
+  .pdlg-card.anotice { width: min(400px, 86vw); }
+  .anotice .cdlg-icon { color: #9fe3cf; background: linear-gradient(160deg, rgba(127,209,185,0.30), rgba(127,209,185,0.10));
+    border-color: rgba(127,209,185,0.40); box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 0 0 10px rgba(127,209,185,0.22); }
+  .anotice .pdlg-sub { margin-top: 5px; line-height: 1.55; }
+  .anotice-list { margin-top: 14px; max-height: 40vh; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+  .anotice-item { display: flex; align-items: baseline; gap: 10px; padding: 8px 12px; border-radius: 10px;
+    background: rgba(255,255,255,0.06); font-size: 13px; }
+  .anotice-item b { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .anotice-item span { flex: none; font-size: 11px; color: rgba(255,255,255,0.5); }
+  .anotice .pdlg-actions { margin-top: 16px; }
 
   /* --- right-click menu ----------------------------------------------------- */
   .ctx-menu {
@@ -959,6 +1075,64 @@
     transition: background .15s;
   }
   .stg-back:hover { background: rgba(255,255,255,0.1); }
+
+  .stg-switch {
+    flex: none; width: 38px; height: 22px; padding: 0; border: 0; border-radius: 11px;
+    background: rgba(255,255,255,0.16); cursor: pointer; position: relative;
+    transition: background .28s ease;
+  }
+  .stg-switch::after {
+    content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+    border-radius: 50%; background: #fff; transition: left .28s ease;
+  }
+  .stg-switch[aria-checked="true"] { background: rgba(127,209,185,0.7); }
+  .stg-switch[aria-checked="true"]::after { left: 19px; }
+  .stg-switch:disabled { opacity: 1; cursor: default; }
+  .stg-switch.no-anim,
+  .stg-switch.no-anim::after { transition: none; }
+
+  .editor-heading[readonly] { cursor: default; color: rgba(255,255,255,0.92); }
+  .file-editor {
+    flex: 1; min-height: 0; position: relative; overflow: hidden;
+  }
+  .file-hl, .file-text {
+    position: absolute; inset: 0;
+    margin: 0; padding: 10px 26px 26px;
+    box-sizing: border-box;
+    font-family: "Cascadia Code", "Sarasa Mono SC", Consolas, "Courier New", monospace;
+    font-size: calc(13.5px * var(--fontScale));
+    line-height: 1.6;
+    tab-size: 4;
+    white-space: pre;
+    overflow: auto;
+    border: 0;
+    background: transparent;
+  }
+  .file-hl { color: #e8edf5; pointer-events: none; }
+  .file-text {
+    color: transparent; caret-color: #f2f5fa; outline: none; resize: none;
+    background: transparent;
+  }
+  .file-text::selection { background: rgba(127,209,185,0.35); color: transparent; }
+  .fh-kw { color: #8fd4c0; }
+  .fh-str { color: #d4b483; }
+  .fh-cm { color: #7a8290; font-style: italic; }
+  .fh-num { color: #d19a66; }
+  .fh-fn { color: #e5c07b; }
+  .fh-hd { color: #9fe3cf; font-weight: 700; }
+
+  .file-toast {
+    position: fixed; left: 50%; bottom: 28px; z-index: 90;
+    transform: translateX(-50%) translateY(8px);
+    padding: 8px 16px; border-radius: 12px;
+    background: rgba(16, 20, 28, 0.88); color: #eef1f6;
+    font-size: 13px; letter-spacing: .02em;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.28), inset 0 1px 0 rgba(255,255,255,0.12);
+    opacity: 0; pointer-events: none;
+    transition: opacity .2s ease, transform .2s ease;
+  }
+  .file-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
 </style>
 </head>
 <body>
@@ -1000,7 +1174,12 @@
       <div class="sb-search-wrap">
         <input type="text" id="searchInput" class="sb-search" placeholder="搜索标题或正文…">
       </div>
-      <div class="sb-list" id="noteList"></div>
+      <div class="sb-stage" id="sbStage">
+        <div class="sb-cube" id="sbCube">
+          <div class="sb-list sb-face front" id="noteListUnfiled" data-page="unfiled"></div>
+          <div class="sb-list sb-face" id="noteListProjects" data-page="projects"></div>
+        </div>
+      </div>
     </aside>
     <div class="splitter" id="splitter" title="拖动调整宽度 · 单击收起/展开"></div>
     <main class="editor-pane pane" id="editorPane">
@@ -1011,11 +1190,18 @@
         <input class="editor-heading" id="editorHeading" placeholder="标题（留空则用下面正文首行）" autocomplete="off">
         <div class="editor-meta" id="editorMeta"></div>
         <div class="editor" id="editor" contenteditable="true" spellcheck="false" data-placeholder="开始输入…"></div>
+        <div class="file-editor" id="fileEditor" style="display:none">
+          <pre class="file-hl" id="fileHl" aria-hidden="true"></pre>
+          <textarea class="file-text" id="fileText" spellcheck="false"></textarea>
+        </div>
+        <div id="codeBoxCopyLayer"></div>
+        <div id="editorCounts" class="editor-counts" aria-live="polite">字数 0 · 行数 0 · 大小 0 B</div>
       </div>
     </main>
   </div>
 
-  <div class="hovertip" id="hovertip"><div class="tip-head" id="tipHead"></div></div>
+  <div class="file-toast" id="fileToast" role="status" aria-live="polite"></div>
+  <div class="hovertip" id="hovertip"><div class="tip-head" id="tipHead"></div><div class="tip-arch" id="tipArch"></div></div>
   <div class="ctx-menu" id="ctxMenu" style="display:none"></div>
 
   <div class="pdlg" id="folderDlg">
@@ -1057,6 +1243,20 @@
         </div>
       </div>
     </div>
+    <div class="stg-page" id="stgPageAssoc" style="display:none">
+      <div class="sp-head">
+        <button class="stg-back" id="stgBackAssoc" title="返回">‹</button>
+        <div class="sp-title">设置为文本默认管理器</div>
+      </div>
+      <div class="sp-body">
+        <div class="stg-menu">
+          <div class="stg-menu-item" id="assocToggleRow">
+            <span>设置为文本默认管理器</span>
+            <button type="button" class="stg-switch" id="assocToggle" role="switch" aria-checked="false" title="设置为文本默认管理器"></button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div class="pdlg" id="confirmDlg">
@@ -1079,8 +1279,29 @@
     </div>
   </div>
 
+  <div class="pdlg" id="archNoticeDlg" tabindex="-1">
+    <div class="pdlg-card anotice">
+      <div class="cdlg-head">
+        <span class="cdlg-icon">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 5h18v4H3zM5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>
+          </svg>
+        </span>
+        <div class="cdlg-text">
+          <div class="pdlg-title" id="anTitle">文件夹已自动收纳</div>
+          <div class="pdlg-sub" id="anSub"></div>
+        </div>
+      </div>
+      <div class="anotice-list" id="anList"></div>
+      <div class="pdlg-actions">
+        <button class="pdlg-btn primary" id="anOk">知道了</button>
+      </div>
+    </div>
+  </div>
+
   <script src="glass.js"></script>
   <script src="shell.js"></script>
+  <script src="file-highlight.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

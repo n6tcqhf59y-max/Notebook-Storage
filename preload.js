@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('notesAPI', {
   save: (data) => ipcRenderer.invoke('notes:save', data),
   copyImage: (dataUrl) => ipcRenderer.invoke('clip:writeImage', dataUrl),
   readClipboard: () => ipcRenderer.invoke('clip:read'),
+  openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
+  fetchPageTitle: (url) => ipcRenderer.invoke('page:title', url),
 });
 
 contextBridge.exposeInMainWorld('settingsAPI', {
@@ -31,4 +33,19 @@ contextBridge.exposeInMainWorld('appAPI', {
   // 任务栏 / 桌面小家右键"新建笔记"：已开着时主进程推过来；刚启动带参数的那次用 takePendingNewNote 取
   onNewNote: (fn) => ipcRenderer.on('app:new-note', () => fn()),
   takePendingNewNote: () => ipcRenderer.invoke('app:takePendingNewNote'),
+  onOpenFiles: (fn) => ipcRenderer.on('app:open-files', (_e, paths) => fn(paths)),
+  takePendingOpenFiles: () => ipcRenderer.invoke('app:takePendingOpenFiles'),
+});
+
+contextBridge.exposeInMainWorld('filesAPI', {
+  read: (filePath) => ipcRenderer.invoke('files:read', filePath),
+  write: (filePath, text, encoding) => ipcRenderer.invoke('files:write', filePath, text, encoding),
+  showInFolder: (filePath) => ipcRenderer.invoke('files:showInFolder', filePath),
+});
+
+contextBridge.exposeInMainWorld('assocAPI', {
+  extensions: () => ipcRenderer.invoke('assoc:extensions'),
+  status: () => ipcRenderer.invoke('assoc:status'),
+  set: (on) => ipcRenderer.invoke('assoc:set', on),
+  openDefaultApps: () => ipcRenderer.invoke('assoc:openDefaultApps'),
 });

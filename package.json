@@ -21,9 +21,11 @@
     },
     "files": [
       "main.js",
+      "file-assoc.js",
       "wallpaper-bg.js",
       "preload.js",
       "renderer.js",
+      "file-highlight.js",
       "glass.js",
       "shell.js",
       "index.html",

@@ -1,7 +1,13 @@
-const { app, BrowserWindow, ipcMain, screen, desktopCapturer, clipboard, nativeImage, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, desktopCapturer, clipboard, nativeImage, powerMonitor, shell, net } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const fsSync = require('fs');
+const { fork } = require('child_process');
+const { TEXT_EXTENSIONS, collectOpenFiles, registerAssociations, unregisterAssociations, associationStatus, isPackedAsar, repairOpenCommand, enableDefaultManager, disableDefaultManager, withdrawExecutableDefaults } = require('./file-assoc');
+
+if (process.platform === 'win32') {
+  try { app.setAppUserModelId('com.zhaoyang.text-manager'); } catch (_) {}
+}
 
 const SCHEMA_VERSION = 1;
 const USER_DATA_DIR = app.getPath('userData');
@@ -600,11 +606,121 @@ function pushGeometry() {
   if (g) win.webContents.send('glass:geometry', g);
 }
 
+// 只允许 http(s) 外链：点笔记里的链接、窗口导航拦截、取网页标题都走这一关，
+// 不让 javascript: / file: / data: 之类的地址离开渲染进程。
+function isSafeHttpUrl(raw) {
+  if (typeof raw !== 'string' || !raw || raw.length > 2048) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function decodeEntities(s) {
+  return String(s || '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => {
+      const n = parseInt(h, 16);
+      return Number.isFinite(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+    })
+    .replace(/&#(\d+);/g, (_, d) => {
+      const n = parseInt(d, 10);
+      return Number.isFinite(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+    });
+}
+
+function decodeHtmlBuffer(buf, contentType) {
+  let charset = '';
+  const ct = String(contentType || '');
+  const headerCs = ct.match(/charset\s*=\s*["']?([^\s;"']+)/i);
+  if (headerCs) charset = headerCs[1].trim();
+  const head = buf.slice(0, 8192).toString('latin1');
+  if (!charset) {
+    const meta = head.match(/<meta[^>]*charset\s*=\s*["']?([^\s"'\/>]+)/i)
+      || head.match(/<meta[^>]*http-equiv\s*=\s*["']?content-type["']?[^>]*content\s*=\s*["'][^"']*charset\s*=\s*([^\s"';]+)/i);
+    if (meta) charset = meta[1].trim();
+  }
+  const map = {
+    'utf-8': 'utf-8', utf8: 'utf-8',
+    gbk: 'gbk', gb2312: 'gbk', gb18030: 'gb18030',
+    big5: 'big5', 'iso-8859-1': 'iso-8859-1', 'windows-1252': 'windows-1252',
+  };
+  const enc = map[charset.toLowerCase()] || 'utf-8';
+  try {
+    return new TextDecoder(enc).decode(buf);
+  } catch {
+    return buf.toString('utf8');
+  }
+}
+
+function extractPageTitle(html) {
+  const og = html.match(/<meta[^>]+(?:property|name)\s*=\s*["']og:title["'][^>]*content\s*=\s*["']([^"']*)/i)
+    || html.match(/<meta[^>]+content\s*=\s*["']([^"']*)["'][^>]*(?:property|name)\s*=\s*["']og:title["']/i);
+  const t = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  let raw = (og && og[1]) || (t && t[1]) || '';
+  raw = decodeEntities(raw).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  if (!raw) return null;
+  return raw.slice(0, 200);
+}
+
+// 只读前 256KB：标题和 og:title 都在页头，不必把整页下完。超时或非 HTML 就放弃，
+// 渲染进程会用主机名当可见文字。
+async function fetchPageTitle(url) {
+  if (!isSafeHttpUrl(url)) return null;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 10000);
+  try {
+    const res = await net.fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: ac.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      },
+    });
+    if (!isSafeHttpUrl(res.url)) return null;
+    if (!res.ok) return null;
+    const ct = res.headers.get('content-type') || '';
+    const mime = ct.split(';')[0].trim();
+    if (mime && !/html|xhtml|xml|text\/plain/i.test(mime) && !/^text\//i.test(mime)) return null;
+    const reader = res.body ? res.body.getReader() : null;
+    if (!reader) return null;
+    const chunks = [];
+    let total = 0;
+    const LIMIT = 256 * 1024;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(Buffer.from(value));
+      total += value.byteLength;
+      if (total >= LIMIT) {
+        try { await reader.cancel(); } catch { /* ignore */ }
+        break;
+      }
+    }
+    return extractPageTitle(decodeHtmlBuffer(Buffer.concat(chunks), ct));
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // ===========================================================================
 // 窗口
 // ===========================================================================
 function createWindow() {
   const saved = sanitizeBounds(loadSettings().winBounds);
+  const hideForTest = process.argv.includes('--nb-hidden-test');
 
   win = new BrowserWindow({
     width: saved ? saved.width : 1100,
@@ -618,7 +734,7 @@ function createWindow() {
     // 走样后的尺寸当成"用户当前尺寸"存回去，越开越大。
     // 先隐藏创建，等 ready-to-show（DPI上下文已经落定）后把矩形原样摆一遍
     // 再显示，就不会吃到这次二次换算。
-    show: !saved,
+    show: hideForTest ? false : !saved,
     minWidth: 640,
     minHeight: 420,
     // 任务栏和 Alt+Tab 里显示的就是它。用 .ico 而不是 .png：appicon.png 是
@@ -647,7 +763,7 @@ function createWindow() {
     win.once('ready-to-show', () => {
       if (!win || win.isDestroyed()) return;
       win.setBounds(saved);
-      win.show();
+      if (!hideForTest) win.show();
     });
   }
 
@@ -721,6 +837,17 @@ function createWindow() {
     else setTimeout(() => requestSnapshot('first-load'), 300);
   });
 
+  // 笔记里的 <a> 或 window.open 绝不能把这个窗口导航走。http(s) 交给系统浏览器，其余一律丢掉。
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isSafeHttpUrl(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e, url) => {
+    if (url === win.webContents.getURL()) return;
+    e.preventDefault();
+    if (isSafeHttpUrl(url)) shell.openExternal(url);
+  });
+
   win.on('closed', () => { win = null; });
 }
 
@@ -738,6 +865,150 @@ ipcMain.handle('notes:save', (_e, data) => saveNotes(data));
 // 同一套 loadSettings/saveSettings，只是现在也开放给渲染进程读写。
 ipcMain.handle('settings:load', () => loadSettings());
 ipcMain.handle('settings:save', (_e, patch) => { saveSettings(patch); return true; });
+
+// --- 打开/保存外部文本文件（写回原路径，不进 notes.json） -----------------
+const MAX_OPEN_FILE_BYTES = 8 * 1024 * 1024;
+const openedFilePaths = new Set();
+
+function normalizeOpenPath(p) {
+  if (!p || typeof p !== 'string') throw new Error('invalid path');
+  return path.resolve(p);
+}
+
+function decodeTextBuffer(buf) {
+  if (buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) {
+    return { text: buf.slice(3).toString('utf8'), encoding: 'utf8-bom' };
+  }
+  return { text: buf.toString('utf8'), encoding: 'utf8' };
+}
+
+function encodeTextBuffer(text, encoding) {
+  const body = Buffer.from(String(text), 'utf8');
+  if (encoding === 'utf8-bom') return Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), body]);
+  return body;
+}
+
+ipcMain.handle('files:read', async (_e, filePath) => {
+  try {
+    const p = normalizeOpenPath(filePath);
+    const st = await fs.stat(p);
+    if (!st.isFile()) return { ok: false, error: 'not-a-file' };
+    if (st.size > MAX_OPEN_FILE_BYTES) return { ok: false, error: 'too-large', size: st.size };
+    const buf = await fs.readFile(p);
+    if (buf.includes(0)) return { ok: false, error: 'binary' };
+    const { text, encoding } = decodeTextBuffer(buf);
+    openedFilePaths.add(p.toLowerCase());
+    return { ok: true, path: p, text, encoding, mtimeMs: st.mtimeMs, size: st.size };
+  } catch (err) {
+    logError('files:read', err);
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+ipcMain.handle('files:write', async (_e, filePath, text, encoding) => {
+  try {
+    const p = normalizeOpenPath(filePath);
+    if (!openedFilePaths.has(p.toLowerCase())) return { ok: false, error: 'not-open' };
+    await fs.writeFile(p, encodeTextBuffer(text, encoding));
+    const st = await fs.stat(p);
+    return { ok: true, path: p, mtimeMs: st.mtimeMs, size: st.size };
+  } catch (err) {
+    logError('files:write', err);
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+ipcMain.handle('files:showInFolder', (_e, filePath) => {
+  try {
+    shell.showItemInFolder(normalizeOpenPath(filePath));
+    return true;
+  } catch (err) {
+    logError('files:showInFolder', err);
+    return false;
+  }
+});
+
+function assocOpts() {
+  return {
+    execPath: process.execPath,
+    appPath: app.getAppPath(),
+    iconPath: path.join(__dirname, 'appicon.ico'),
+    packaged: isPackedAsar({ execPath: process.execPath }),
+    userDataDir: USER_DATA_DIR,
+  };
+}
+
+ipcMain.handle('assoc:extensions', () => TEXT_EXTENSIONS.slice());
+ipcMain.handle('assoc:status', () => associationStatus(assocOpts()));
+function shortAssocError(err) {
+  let s = '';
+  if (err == null) s = '';
+  else if (typeof err === 'string') s = err;
+  else s = err.message || String(err);
+  s = String(s).replace(/\s+/g, ' ').trim();
+  const cut = s.search(/To change it anyway|Disable-Ucpd|powershell -NoProfile/i);
+  if (cut > 0) s = s.slice(0, cut).trim();
+  if (s.length > 120) s = s.slice(0, 117) + '…';
+  return s || '未知错误';
+}
+
+function runAssocWorker(op, opts) {
+  return new Promise((resolve, reject) => {
+    const child = fork(path.join(__dirname, 'assoc-worker.js'), [], {
+      execPath: process.execPath,
+      execArgv: [],
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+    });
+    let stderr = '';
+    let settled = false;
+    const finish = (fn) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { child.kill(); } catch (_) {}
+      fn();
+    };
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error('设置超时')));
+    }, 180000);
+    child.stderr.on('data', (d) => { stderr += String(d); });
+    child.on('message', (msg) => {
+      finish(() => resolve(msg));
+    });
+    child.on('error', (err) => {
+      finish(() => reject(err));
+    });
+    child.on('exit', (code) => {
+      if (settled) return;
+      finish(() => reject(new Error(shortAssocError(stderr) || ('关联进程退出 ' + code))));
+    });
+    child.send({ op, opts });
+  });
+}
+
+ipcMain.handle('assoc:set', async (_e, on) => {
+  const opts = assocOpts();
+  try {
+    const result = await runAssocWorker(on ? 'enable' : 'disable', opts);
+    if (result && result.ok) saveSettings({ defaultTextManager: !!on });
+    return result && typeof result === 'object'
+      ? { ok: !!result.ok, error: result.error || '', autoDefaultOk: !!(result.status && result.status.autoDefaultOk) }
+      : { ok: false, error: '设置未返回结果' };
+  } catch (err) {
+    logError('assoc:set', err);
+    return { ok: false, error: shortAssocError(err) };
+  }
+});
+ipcMain.handle('assoc:openDefaultApps', async () => {
+  try {
+    await shell.openExternal('ms-settings:defaultapps');
+    return true;
+  } catch (err) {
+    logError('assoc:openDefaultApps', err);
+    return false;
+  }
+});
 ipcMain.handle('glass:geometry', () => geometry());
 // 编辑器里的图片右键「复制图片」：渲染进程只有 data URL，写系统剪贴板
 // 得在主进程用 nativeImage 转一下，粘到微信/Word 等外部程序才认图片。
@@ -759,6 +1030,14 @@ ipcMain.handle('clip:writeImage', (_e, dataUrl) => {
   clipboard.writeImage(img);
   return true;
 });
+// 笔记里点链接：渲染进程把校验过的 http(s) 地址交过来，用系统默认浏览器打开。
+ipcMain.handle('shell:openExternal', async (_e, url) => {
+  if (!isSafeHttpUrl(url)) return false;
+  await shell.openExternal(url);
+  return true;
+});
+// 粘贴网址后取网页 <title> / og:title，给链接当可见文字。失败返回 null，渲染进程用主机名兜底。
+ipcMain.handle('page:title', (_e, url) => fetchPageTitle(url));
 ipcMain.handle('glass:refresh', () => { snapLastAt = 0; requestSnapshot('manual'); });
 
 // 自绘窗口按钮。这里全部转交给原生实现，不自己算矩形——
@@ -791,13 +1070,29 @@ function requestNewNote() {
   win.focus();
   win.webContents.send('app:new-note');
 }
+function argvOpenFiles(argv) {
+  return collectOpenFiles(argv || [], { execPath: process.execPath, appPath: app.getAppPath() });
+}
+let pendingOpenFiles = argvOpenFiles(process.argv);
+function requestOpenFiles(files) {
+  const list = (files || []).filter(Boolean);
+  if (!list.length) return;
+  if (!win || win.isDestroyed()) { pendingOpenFiles.push(...list); return; }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  win.webContents.send('app:open-files', list);
+}
 // 渲染进程载入完数据后来取：启动时带着参数的那一次，窗口还没载好，推送会丢
 ipcMain.handle('app:takePendingNewNote', () => { const p = pendingNewNote; pendingNewNote = false; return p; });
+ipcMain.handle('app:takePendingOpenFiles', () => { const p = pendingOpenFiles.slice(); pendingOpenFiles = []; return p; });
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 app.on('second-instance', (_e, argv) => {
-  if (argv.includes(NEW_NOTE_ARG)) { requestNewNote(); return; }
+  const files = argvOpenFiles(argv);
+  if (files.length) requestOpenFiles(files);
+  if (argv.includes(NEW_NOTE_ARG)) requestNewNote();
   if (!win || win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
   win.show();
@@ -808,12 +1103,36 @@ if (gotLock) app.whenReady().then(() => {
   // 开发态 execPath 是 electron.exe，要把应用目录一起带上；打包后 execPath 就是本程序
   app.setUserTasks([{
     program: process.execPath,
-    arguments: app.isPackaged ? NEW_NOTE_ARG : `"${app.getAppPath()}" ${NEW_NOTE_ARG}`,
+    arguments: isPackedAsar({ execPath: process.execPath }) ? NEW_NOTE_ARG : `"${app.getAppPath()}" ${NEW_NOTE_ARG}`,
     iconPath: process.execPath,
     iconIndex: 0,
     title: '新建笔记',
     description: '打开笔记收纳并新建一条笔记',
   }]);
+  try {
+    const repaired = repairOpenCommand(assocOpts());
+    if (repaired && repaired.repaired) {
+      logError('repairOpenCommand', new Error('updated file-association command: ' + (repaired.command || '')));
+    }
+  } catch (err) {
+    logError('repairOpenCommand', err);
+  }
+  // Always drop leftover default claims on executable/script types, even if
+  // the toggle is currently off (a previous version may have set them).
+  try {
+    withdrawExecutableDefaults(assocOpts());
+  } catch (err) {
+    logError('withdrawExecutableDefaults', err);
+  }
+  // Toggle already on: apply current-user defaults on launch so the user
+  // does not have to turn the switch off and on again after this fix.
+  if (loadSettings().defaultTextManager) {
+    try {
+      enableDefaultManager(Object.assign({}, assocOpts(), { skipUcpdProtected: true }));
+    } catch (err) {
+      logError('enableDefaultManager', err);
+    }
+  }
   watchRemote();
   createWindow();
   watchDisplays();

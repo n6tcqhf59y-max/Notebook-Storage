@@ -1,7 +1,11 @@
 (() => {
   const btnNew = document.getElementById('btnNew');
   const searchInput = document.getElementById('searchInput');
-  const noteList = document.getElementById('noteList');
+  const sidebar = document.getElementById('sidebar');
+  const noteListUnfiled = document.getElementById('noteListUnfiled');
+  const noteListProjects = document.getElementById('noteListProjects');
+  const sbStage = document.getElementById('sbStage');
+  const sbCube = document.getElementById('sbCube');
   const editorEmpty = document.getElementById('editorEmpty');
   const editorWrap = document.getElementById('editorWrap');
   const editorHeading = document.getElementById('editorHeading');
@@ -23,7 +27,7 @@
   // selectedId 是左边列表里高亮的那篇（永远是顶层文本）；viewId 是编辑器里
   // 实际正在看/改的那一页——平时跟 selectedId 相同，点进子页面后就是子页面的 id。
   const state = {
-    notes: [], folders: [], selectedId: null, viewId: null,
+    notes: [], folders: [], openFiles: [], selectedId: null, viewId: null,
     settings: { headingKeys: { ...DEFAULT_HEADING_KEYS } },
   };
   let saveTimer = null;
@@ -94,8 +98,20 @@
     return text;
   }
 
+  function isFileNote(note) { return !!(note && note.filePath); }
+
+  function fileNoteId(filePath) {
+    return 'file:' + String(filePath || '').replace(/\\/g, '/').toLowerCase();
+  }
+
+  function findNote(id) {
+    return state.notes.find((n) => n.id === id)
+      || (state.openFiles || []).find((n) => n.id === id)
+      || null;
+  }
+
   function getSelectedNote() {
-    return state.notes.find((n) => n.id === state.selectedId) || null;
+    return findNote(state.selectedId);
   }
 
   // --- 子页面 -------------------------------------------------------------------
@@ -105,7 +121,7 @@
   // 子页面里还能再挂子页面，层级完全靠 parentId 往上追。
 
   function getViewNote() {
-    return state.notes.find((n) => n.id === state.viewId) || getSelectedNote();
+    return findNote(state.viewId) || getSelectedNote();
   }
 
   // 从这一页一路追到顶层文本，返回 [顶层, …, 这一页]。guard 防的是手改数据
@@ -166,19 +182,155 @@
   }
 
   function touchNote(note) {
+    if (isFileNote(note)) { note.updatedAt = Date.now(); return; }
     const now = Date.now();
     note.updatedAt = now;
     // 改子页面也算改了这篇文本：顶层跟着刷新时间，左边列表才会把它顶上来。
     const root = rootOf(note);
     if (root !== note) root.updatedAt = now;
+    touchFolder(root.folderId);
   }
+
+  // --- 文件夹自动收纳 ---------------------------------------------------------
+  // 口径照抄 Claude Code 的「闲置项目自动收纳」：计时单位是**软件开过的日子**
+  // （settings.openDays，当天开过就 +1，没开的日子不算），不是日历时间——出门一周
+  // 回来不会一下子全被收走。
+  //   folder.usedDay     最后一次在这个文件夹里改字 / 新建 / 拖进文本的那个开机日（点开看不算）
+  //   folder.archived    在收纳区里；autoArchived = 是自动收进去的（再改到里面的文本就自己移出）
+  //   folder.archivedDay 进收纳区的那个开机日
+  // 收纳只是挪到列表底部的收纳区，里面的文本一个字不动，搜索照样搜得到。
+  const ARCHIVE_DAYS = 14;
+  const dayCounter = { openDays: 0, lastOpenDay: '' };
+  // 弹窗提醒的待确认队列，落在 settings.json：没点「知道了」就关软件/重启电脑，下次打开还弹。
+  let archiveNotice = [];
+  // 收纳区展开与否只存运行期：每次打开都是收起的。
+  let folderArchOpen = false;
+
+  function localDayKey() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function touchFolder(folderId) {
+    if (!folderId) return;
+    const f = state.folders.find((x) => x.id === folderId);
+    if (!f) return;
+    f.usedDay = dayCounter.openDays;
+    if (f.archived && f.autoArchived) {
+      unarchiveFolder(f, true);
+      renderList(searchInput.value);
+    }
+  }
+
+  function archiveFolder(f) {
+    f.archived = true;
+    delete f.autoArchived;            // 手动收纳是你的决定：改到里面的文本也不自动挪出
+    f.archivedDay = dayCounter.openDays;
+    scheduleSave();
+    renderList(searchInput.value);
+  }
+
+  function unarchiveFolder(f, silent) {
+    delete f.archived; delete f.autoArchived; delete f.archivedDay;
+    // 闲置计时从今天重新数，否则下一次 sweep 立刻又把它收回去。
+    f.usedDay = dayCounter.openDays;
+    scheduleSave();
+    if (!silent) renderList(searchInput.value);
+  }
+
+  // 悬停文件夹时气泡里那一行。null = 不显示（未分类）。calm = 不急，灰字。
+  function folderArchiveCountdown(f) {
+    if (!f || f.id === UNFILED_ID) return null;
+    if (f.archived) {
+      return { text: f.autoArchived ? '已自动收纳 · 在里面改文本会自动移出' : '已手动收纳 · 右键可移出', calm: true };
+    }
+    const used = typeof f.usedDay === 'number' ? f.usedDay : dayCounter.openDays;
+    const left = ARCHIVE_DAYS - (dayCounter.openDays - used);
+    if (left <= 0) return { text: '闲置已到期 · 正在看里面的文本，暂不收纳' };
+    return { text: `还剩 ${left} 个开机日自动收纳（在里面改文本就重新计时）`, calm: left > 3 };
+  }
+
+  // 开机日 +1、收走闲置文件夹。启动时跑一次，之后每小时再看一次（跨午夜开着也能数到新的一天）。
+  function sweepIdleFolders() {
+    const k = localDayKey();
+    let settingsDirty = false;
+    if (dayCounter.lastOpenDay !== k) {
+      dayCounter.lastOpenDay = k;
+      dayCounter.openDays += 1;
+      settingsDirty = true;
+    }
+    const D = dayCounter.openDays;
+    // 正在看的那篇所在的文件夹不算「没在用」。
+    const viewing = state.notes.find((n) => n.id === state.selectedId);
+    const viewingFolder = viewing && viewing.folderId;
+    let dirty = false;
+    const moved = [];
+    for (const f of state.folders) {
+      // 功能上线前就有的 / 新建的文件夹没有记录 —— 从今天开始数，而不是当场收走。
+      if (typeof f.usedDay !== 'number') { f.usedDay = D; dirty = true; }
+      if (f.archived) continue;
+      if (D - f.usedDay < ARCHIVE_DAYS || f.id === viewingFolder) continue;
+      f.archived = true; f.autoArchived = true; f.archivedDay = D; f.collapsed = true;
+      moved.push(f.name || '未命名文件夹');
+      dirty = true;
+    }
+    if (moved.length) {
+      for (const name of moved) archiveNotice.push({ name, days: ARCHIVE_DAYS, at: Date.now() });
+      settingsDirty = true;
+      renderList(searchInput.value);
+    }
+    if (dirty) scheduleSave();
+    if (settingsDirty) {
+      window.settingsAPI.save({ openDays: dayCounter.openDays, lastOpenDay: dayCounter.lastOpenDay, archiveNotice })
+        .catch((err) => console.error('保存设置失败', err));
+    }
+    showArchiveNotice();
+  }
+
+  const archNoticeDlg = document.getElementById('archNoticeDlg');
+  function showArchiveNotice() {
+    if (!archiveNotice.length) return;
+    document.getElementById('anTitle').textContent = `${archiveNotice.length} 个文件夹已自动收纳`;
+    document.getElementById('anSub').textContent = `这些文件夹 ${ARCHIVE_DAYS} 个开机日没改过里面的文本，`
+      + '已移到列表最底下的收纳区，文本一个字没动。在里面再改文本会自动移出，也可以右键手动移出。';
+    const list = document.getElementById('anList');
+    list.innerHTML = '';
+    for (const it of archiveNotice) {
+      const row = document.createElement('div');
+      row.className = 'anotice-item';
+      const b = document.createElement('b'); b.textContent = it.name;
+      const sp = document.createElement('span');
+      const d = new Date(it.at || Date.now());
+      sp.textContent = `${d.getMonth() + 1}/${d.getDate()} 收纳`;
+      row.append(b, sp); list.appendChild(row);
+    }
+    archNoticeDlg.classList.add('show');
+    document.getElementById('anOk').focus();
+  }
+  function closeArchiveNotice() {
+    if (!archNoticeDlg.classList.contains('show')) return;
+    archNoticeDlg.classList.remove('show');
+    archiveNotice = [];
+    window.settingsAPI.save({ archiveNotice: [] }).catch((err) => console.error('保存设置失败', err));
+  }
+  document.getElementById('anOk').addEventListener('click', closeArchiveNotice);
+  archNoticeDlg.addEventListener('mousedown', (e) => { if (e.target === archNoticeDlg) closeArchiveNotice(); });
+  archNoticeDlg.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); closeArchiveNotice(); }
+  });
 
   // --- sidebar list ---------------------------------------------------------
 
-  function attachTooltip(el, getText) {
+  const tipArch = document.getElementById('tipArch');
+  // getArch 给了就是文件夹：不管名字有没有被截断都弹，气泡里多一行收纳倒计时（现算，跨天也准）。
+  function attachTooltip(el, getText, getArch) {
     el.addEventListener('mouseenter', () => {
-      if (el.scrollWidth <= el.clientWidth) return;
+      const arch = getArch ? getArch() : null;
+      if (!arch && el.scrollWidth <= el.clientWidth) return;
       tipHead.textContent = getText();
+      tipArch.textContent = arch ? arch.text : '';
+      tipArch.classList.toggle('calm', !!(arch && arch.calm));
+      tipArch.style.display = arch ? '' : 'none';
       hovertip.classList.add('show');
       positionTip(el);
     });
@@ -214,8 +366,14 @@
     };
 
     if (type === 'note') {
-      const note = state.notes.find((n) => n.id === id);
+      const note = findNote(id);
       if (!note) return;
+      if (isFileNote(note)) {
+        addItem('关闭', () => closeExternalFile(id));
+        addItem('在资源管理器中显示', () => window.filesAPI && window.filesAPI.showInFolder(note.filePath));
+        placeCtxMenu(x, y);
+        return;
+      }
       addItem(note.archived ? '取消隐藏' : '隐藏', () => toggleHidden(id));
       addSep();
       if (state.folders.length) {
@@ -236,14 +394,18 @@
       // 选区快照（菜单本身会偷走一次 mousedown，靠它而不是靠实时 selection
       // 才不会点到菜单项时选区已经被清掉）；chkEls 是这次要取消的所有勾选项
       // （选区碰到的每一条，加上光标底下那一条），strikeEl 是光标底下的删除线。
-      const { range, chkEls, strikeEl, subEl, codeEl, caret } = id;
+      const { range, chkEls, strikeEl, subEl, codeEl, caret, linkEl } = id;
       // 框里面右键只管框本身——勾选框、划横线、子页面放进框里都没意义。
       if (codeEl) {
-        addItem('复制框里的文字', () => copyCodeBox(codeEl));
+        addItem('复制代码框里的文字', () => copyCodeBox(codeEl));
         addItem('粘贴', () => pasteFromMenu(range || caret, true));
-        addItem('取消框', () => unwrapCodeBox(codeEl), true);
+        addItem('取消代码框', () => unwrapCodeBox(codeEl), true);
         placeCtxMenu(x, y);
         return;
+      }
+      if (linkEl) {
+        addItem('复制链接', () => copyNoteLink(linkEl));
+        addSep();
       }
       if (subEl) {
         addItem('进入子页面', () => enterSubPage(subEl));
@@ -256,7 +418,7 @@
         if (chkEls.length || strikeEl) addSep();
         addItem('加勾选框', () => addChecklist(range));
         addItem('划横线', () => wrapRangeWith(range, 'txt-strike'));
-        addItem('放进框里', () => wrapInCodeBox(range));
+        addItem('放进代码框里', () => wrapInCodeBox(range));
         if (!subEl) {
           const view = getViewNote();
           if (view && depthOf(view) >= MAX_SUB_DEPTH) {
@@ -274,7 +436,7 @@
       } else {
         // 没选中文字：在右键点到的位置插一个空框。
         if (chkEls.length || strikeEl || subEl) addSep();
-        addItem('插入一个框', () => insertCodeBox(caret));
+        addItem('插入一个代码框', () => insertCodeBox(caret));
       }
       addSep();
       addItem('粘贴', () => pasteFromMenu(range || caret, false));
@@ -283,6 +445,8 @@
       addItem('在此新建文本', () => createNote(id));
       if (id !== UNFILED_ID) {
         addItem('重命名…', () => openFolderDlg({ mode: 'rename', folderId: id }));
+        const f = state.folders.find((x) => x.id === id);
+        if (f) addItem(f.archived ? '移出收纳' : '收纳', () => (f.archived ? unarchiveFolder(f) : archiveFolder(f)));
         addSep();
         addItem('删除文件夹', () => deleteFolder(id), true);
       }
@@ -330,7 +494,7 @@
       + (note.id === state.selectedId ? ' on' : '')
       + (isHidden ? ' archived' : '');
     row.dataset.id = note.id;
-    row.draggable = true;
+    row.draggable = !isFileNote(note);
 
     const dot = document.createElement('span');
     dot.className = 'note-dot';
@@ -354,13 +518,13 @@
     const btnX = document.createElement('button');
     btnX.className = 'note-x';
     btnX.textContent = '✕';
-    btnX.title = '删除';
+    btnX.title = isFileNote(note) ? '关闭' : '删除';
     const btnPin = document.createElement('button');
     btnPin.className = 'note-pin';
     btnPin.textContent = '✓';
     btnPin.title = isHidden ? '取消隐藏' : '隐藏';
     btns.appendChild(btnX);
-    btns.appendChild(btnPin);
+    if (!isFileNote(note)) btns.appendChild(btnPin);
 
     row.appendChild(dot);
     row.appendChild(main);
@@ -369,13 +533,18 @@
     row.addEventListener('click', () => selectNote(note.id));
     // 按钮上的点击不能冒泡成"选中这一行"：删掉之后再去选它没有意义，
     // 收纳后行会换个位置，选中态跟着跳也很怪。
-    btnX.addEventListener('click', (e) => { e.stopPropagation(); removeNote(note.id); });
+    btnX.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (isFileNote(note)) closeExternalFile(note.id);
+      else removeNote(note.id);
+    });
     btnPin.addEventListener('click', (e) => { e.stopPropagation(); toggleHidden(note.id); });
     // 标题现在活在编辑器面板的第一行输入框里，双击这里就是跳过去改，
     // 不再就地弹一个输入框出来。
     titleEl.addEventListener('dblclick', (e) => {
       e.stopPropagation();
       selectNote(note.id);
+      if (isFileNote(note)) { if (fileText) fileText.focus(); return; }
       editorHeading.focus();
       editorHeading.select();
     });
@@ -406,14 +575,19 @@
 
   // 整份重建会先把列表清空，内容高度归零的那一下 scrollTop 被夹回 0——
   // 翻到底下点收纳区里的一条，列表就弹回第一行。重建前记下、建完放回去。
+  function queryNoteList(sel) {
+    return noteListUnfiled.querySelector(sel) || noteListProjects.querySelector(sel);
+  }
+
   function renderList(filter) {
-    const keepScroll = noteList.scrollTop;
+    const keepU = noteListUnfiled.scrollTop;
+    const keepP = noteListProjects.scrollTop;
     buildList(filter);
-    noteList.scrollTop = keepScroll;
+    noteListUnfiled.scrollTop = keepU;
+    noteListProjects.scrollTop = keepP;
   }
 
   function buildList(filter) {
-    noteList.innerHTML = '';
     const q = (filter || '').trim().toLowerCase();
     const textOf = (n) => ((n.heading || '') + ' ' + (n.content || '').replace(/<[^>]+>/g, ' ')).toLowerCase();
     // 子页面不单独上列表，但搜到子页面里的字要能把它所在的那篇顶层文本找出来。
@@ -430,16 +604,6 @@
     const sorted = state.notes.filter((n) => !n.parentId).sort((a, b) => b.updatedAt - a.updatedAt);
     const shown = sorted.filter(match);
 
-    if (shown.length === 0 && (q || sorted.length === 0)) {
-      const empty = document.createElement('div');
-      empty.className = 'sb-empty';
-      empty.textContent = sorted.length === 0 ? '还没有文本' : '没有匹配的结果';
-      noteList.appendChild(empty);
-      return;
-    }
-
-    // "未分类"当成排在最前面的一个分组，后面才是用户建的文件夹。
-    // 隐藏的文本（archived）也在各自分组里，由 buildFolderGroup 收到分组最上面。
     const byFolder = new Map(state.folders.map((f) => [f.id, []]));
     const unfiled = [];
     for (const note of shown) {
@@ -447,12 +611,178 @@
       if (bucket) bucket.push(note);
       else unfiled.push(note);
     }
-
-    noteList.appendChild(buildFolderGroup(UNFILED, unfiled, q));
+    const fileItems = (state.openFiles || []).filter((n) => {
+      if (!q) return true;
+      return ((n.heading || '') + ' ' + (n.content || '')).toLowerCase().includes(q);
+    });
+    unfiled.push(...fileItems);
+    unfiled.sort((a, b) => b.updatedAt - a.updatedAt);
     const folders = state.folders.slice().sort((a, b) => a.createdAt - b.createdAt);
-    for (const folder of folders) {
-      noteList.appendChild(buildFolderGroup(folder, byFolder.get(folder.id) || [], q));
+
+    fillUnfiledList(unfiled, q, shown.length === 0 && sorted.length === 0 && !(state.openFiles || []).length);
+    fillProjectsList(byFolder, folders, q);
+  }
+
+  function attachHiddenToggle(group, folderId, hidden, hiddenRows, open, q, wrap) {
+    if (!hidden.length) return;
+    const toggle = document.createElement('div');
+    toggle.className = 'arch-toggle' + (open ? ' open' : '');
+    toggle.innerHTML = open
+      ? '<span class="arch-dots">▴</span><span class="arch-count">收起已隐藏</span>'
+      : `<span class="arch-dots">•••</span><span class="arch-count">已隐藏 ${hidden.length} 个</span>`;
+    toggle.addEventListener('click', () => {
+      if (q || hiddenAnimating.has(folderId)) return;
+      if (!open) {
+        hiddenOpen.add(folderId);
+        dealHidden.add(folderId);
+        renderList(searchInput.value);
+        return;
+      }
+      hiddenAnimating.add(folderId);
+      collapseRows([...wrap.querySelectorAll('.note-row.archived')], () => {
+        hiddenAnimating.delete(folderId);
+        hiddenOpen.delete(folderId);
+        renderList(searchInput.value);
+      });
+    });
+    group.insertBefore(toggle, group.firstChild);
+    if (open) {
+      const divide = document.createElement('div');
+      divide.className = 'arch-divide';
+      divide.textContent = '以上为已隐藏';
+      group.insertBefore(divide, group.children[1 + hiddenRows.length] || null);
     }
+  }
+
+  // 未分组页：只列出未放入用户文件夹的笔记，不显示「未分类」这个分组名。
+  function fillUnfiledList(unfiled, q, noNotesAtAll) {
+    noteListUnfiled.innerHTML = '';
+    const hidden = unfiled.filter((n) => n.archived);
+    const live = unfiled.filter((n) => !n.archived);
+    if (!unfiled.length) {
+      const empty = document.createElement('div');
+      empty.className = 'sb-empty';
+      empty.textContent = q ? '没有匹配的结果' : (noNotesAtAll ? '还没有文本' : '还没有未分组的文本');
+      noteListUnfiled.appendChild(empty);
+      return;
+    }
+    const open = hiddenOpen.has(UNFILED_ID) || (!!q && hidden.length > 0);
+    const hiddenRows = open ? hidden.map((note) => buildRow(note, true)) : [];
+    const rows = [...hiddenRows, ...live.map((note) => buildRow(note, false))];
+    const group = buildGroup(rows);
+    attachHiddenToggle(group, UNFILED_ID, hidden, hiddenRows, open, q, noteListUnfiled);
+    if (!live.length && !open) {
+      const empty = document.createElement('div');
+      empty.className = 'folder-empty';
+      empty.textContent = hidden.length ? '没有显示的文本' : '还没有文本';
+      group.appendChild(empty);
+    }
+    noteListUnfiled.appendChild(group);
+    if (dealHidden.has(UNFILED_ID)) {
+      dealHidden.delete(UNFILED_ID);
+      queueMicrotask(() => dealRows(hiddenRows));
+    }
+  }
+
+  function fillProjectsList(byFolder, folders, q) {
+    noteListProjects.innerHTML = '';
+    const drop = document.createElement('div');
+    drop.className = 'unfile-drop';
+    drop.textContent = '拖到这里移出分组';
+    drop.addEventListener('dragover', (e) => {
+      if (!draggingNoteId) return;
+      e.preventDefault();
+      drop.classList.add('drop-target');
+    });
+    drop.addEventListener('dragleave', (e) => {
+      if (!drop.contains(e.relatedTarget)) drop.classList.remove('drop-target');
+    });
+    drop.addEventListener('drop', (e) => {
+      e.preventDefault();
+      drop.classList.remove('drop-target');
+      if (draggingNoteId) moveNoteToFolder(draggingNoteId, null);
+    });
+    noteListProjects.appendChild(drop);
+
+    const liveFolders = folders.filter((f) => !f.archived);
+    const archived = folders.filter((f) => f.archived && (!q || (byFolder.get(f.id) || []).length));
+    if (!liveFolders.length && !archived.length) {
+      const empty = document.createElement('div');
+      empty.className = 'sb-empty';
+      empty.textContent = q ? '没有匹配的结果' : '还没有文件夹，点左上角按钮新建';
+      noteListProjects.appendChild(empty);
+      return;
+    }
+    for (const folder of liveFolders) {
+      noteListProjects.appendChild(buildFolderGroup(folder, byFolder.get(folder.id) || [], q));
+    }
+    if (archived.length) {
+      const open = folderArchOpen || !!q;
+      const toggle = document.createElement('div');
+      toggle.className = 'farch-toggle';
+      toggle.textContent = open ? `收纳 · ${archived.length} 个文件夹 ▴` : `收纳 · ${archived.length} 个文件夹 ▾`;
+      toggle.addEventListener('click', () => {
+        if (q) return;
+        folderArchOpen = !folderArchOpen;
+        renderList(searchInput.value);
+      });
+      noteListProjects.appendChild(toggle);
+      if (open) {
+        for (const folder of archived) {
+          const g = buildFolderGroup(folder, byFolder.get(folder.id) || [], q);
+          g.classList.add('archived-folder');
+          noteListProjects.appendChild(g);
+        }
+      }
+    }
+  }
+
+  // 侧栏两页切换。默认未分组页；上次停在哪一页会写进 settings.sidebarPage。
+  let sidebarPage = 'unfiled';
+  let sidebarFlipTimer = null;
+  let sidebarFlipping = false;
+  const SWIPE_MIN_DX = 64;
+
+  function syncSidebarHalf() {
+    if (!sbStage) return;
+    const half = sbStage.clientWidth / 2;
+    if (half) sbStage.style.setProperty('--sb-half', half + 'px');
+  }
+
+  function applySidebarPage(anim) {
+    const idx = sidebarPage === 'projects' ? 1 : 0;
+    clearTimeout(sidebarFlipTimer);
+    syncSidebarHalf();
+    const flatten = () => { sbStage.classList.add('flat'); sidebarFlipping = false; };
+    const unflatten = () => {
+      sbCube.style.transition = 'none';
+      sbStage.classList.remove('flat');
+      void sbCube.offsetWidth;
+      sbCube.style.transition = '';
+    };
+    if (anim) {
+      unflatten();
+      sidebarFlipping = true;
+    } else {
+      sbCube.style.transition = 'none';
+    }
+    sbCube.style.setProperty('--sb-rot', (-90 * idx) + 'deg');
+    noteListUnfiled.classList.toggle('front', idx === 0);
+    noteListProjects.classList.toggle('front', idx === 1);
+    if (!anim) {
+      flatten();
+      requestAnimationFrame(() => { sbCube.style.transition = ''; });
+    } else {
+      sidebarFlipTimer = setTimeout(() => flatten(), 900);
+    }
+  }
+
+  function setSidebarPage(page, anim) {
+    if (page !== 'unfiled' && page !== 'projects') return;
+    const changed = page !== sidebarPage;
+    sidebarPage = page;
+    window.settingsAPI.save({ sidebarPage }).catch((err) => console.error('保存侧栏页面失败', err));
+    applySidebarPage(!!(anim && changed));
   }
 
   // 一串文本行装进同一个容器，:first-child 才能把第一行顶上的细线去掉。
@@ -463,7 +793,7 @@
     return group;
   }
 
-  // 单个文件夹：上面一块玻璃板（箭头 · 名字 · 折叠时的数量小片 · hover 的 ＋），
+  // 单个文件夹：上面一块玻璃板（箭头 · 名字 · hover 的 ＋），
   // 下面是这个文件夹里的文本行。结构照抄 Dock 的 .project > .proj-row + .convs。
   function buildFolderGroup(folder, notes, q) {
     // 搜索有命中时强制展开，跟收纳区一个道理：收着的文件夹会让用户
@@ -490,10 +820,6 @@
     nameEl.textContent = folder.name || '未命名文件夹';
     if (isUnfiled) nameEl.title = '';
 
-    const countEl = document.createElement('span');
-    countEl.className = 'folder-count';
-    countEl.textContent = notes.length ? String(notes.length) : '';
-
     const plus = document.createElement('button');
     plus.className = 'folder-plus';
     plus.textContent = '＋';
@@ -501,7 +827,6 @@
 
     row.appendChild(caret);
     row.appendChild(nameEl);
-    row.appendChild(countEl);
     row.appendChild(plus);
 
     row.addEventListener('click', (e) => {
@@ -535,7 +860,8 @@
       row.classList.remove('drop-target');
       if (draggingNoteId) moveNoteToFolder(draggingNoteId, isUnfiled ? null : folder.id);
     });
-    attachTooltip(nameEl, () => folder.name || '未命名文件夹');
+    if (isUnfiled) attachTooltip(nameEl, () => folder.name || '未命名文件夹');
+    else attachTooltip(row, () => folder.name || '未命名文件夹', () => folderArchiveCountdown(folder));
 
     wrap.appendChild(row);
 
@@ -605,7 +931,7 @@
   function toggleFolder(id) {
     const folder = id === UNFILED_ID ? UNFILED : state.folders.find((f) => f.id === id);
     if (!folder) return;
-    const wrap = noteList.querySelector(`.folder-group[data-id="${id}"]`);
+    const wrap = queryNoteList(`.folder-group[data-id="${id}"]`);
 
     if (folderAnimating.has(id)) {
       clearTimeout(folderAnimating.get(id));
@@ -652,6 +978,7 @@
     scheduleSave();
     renderList(searchInput.value);
     justAddedFolder = null;
+    if (sidebarPage !== 'projects') setSidebarPage('projects', true);
     return folder;
   }
 
@@ -774,8 +1101,14 @@
   const settingsPop = document.getElementById('settingsPop');
   const stgPageMenu = document.getElementById('stgPageMenu');
   const stgPageKb = document.getElementById('stgPageKb');
+  const stgPageAssoc = document.getElementById('stgPageAssoc');
   const stgMenu = document.getElementById('stgMenu');
   const stgBack = document.getElementById('stgBack');
+  const stgBackAssoc = document.getElementById('stgBackAssoc');
+  const assocToggle = document.getElementById('assocToggle');
+  const assocToggleRow = document.getElementById('assocToggleRow');
+  let defaultTextManagerOn = false;
+  let assocBusy = false;
   const kbList = document.getElementById('kbList');
   const kbMsg = document.getElementById('kbMsg');
   const sdlgReset = document.getElementById('sdlgReset');
@@ -790,8 +1123,25 @@
   // 选项列表数据：label 是显示文字，onOpen 是点进去之后要做的事（通常就是
   // 翻到自己的第二页）。新功能要加设置项时，往这个数组末尾追加一条就行，
   // 不用碰别的代码。
+  function setAssocSwitch(on, animate) {
+    if (!assocToggle) return;
+    if (!animate) assocToggle.classList.add('no-anim');
+    assocToggle.setAttribute('aria-checked', on ? 'true' : 'false');
+    if (!animate) {
+      void assocToggle.offsetWidth;
+      assocToggle.classList.remove('no-anim');
+    }
+  }
+
+  function openAssocPage() {
+    // 只按已保存的开关状态立刻显示，不在进页时查询或改写系统关联。
+    setAssocSwitch(defaultTextManagerOn, false);
+    showSettingsPage(stgPageAssoc);
+  }
+
   const SETTINGS_MENU = [
     { label: '快捷键设置', onOpen: openKbPage },
+    { label: '设置为文本默认管理器', onOpen: openAssocPage },
   ];
 
   function renderStgMenu() {
@@ -816,6 +1166,7 @@
   function showSettingsPage(page) {
     stgPageMenu.style.display = page === stgPageMenu ? '' : 'none';
     stgPageKb.style.display = page === stgPageKb ? '' : 'none';
+    if (stgPageAssoc) stgPageAssoc.style.display = page === stgPageAssoc ? '' : 'none';
   }
   // 正在等待下一次按键的标题级别；同一时刻只录一个，非空时全局标题快捷键
   // 监听要让路，否则录制途中弹出来的按键会先把当前标题切了。
@@ -941,6 +1292,38 @@
   }, true);
   window.addEventListener('resize', () => { if (settingsOpen) placeSettings(); });
   stgBack.addEventListener('click', () => showSettingsPage(stgPageMenu));
+  if (stgBackAssoc) stgBackAssoc.addEventListener('click', () => showSettingsPage(stgPageMenu));
+  async function toggleDefaultManager() {
+    if (!window.assocAPI || !assocToggle || assocBusy) return;
+    const on = assocToggle.getAttribute('aria-checked') !== 'true';
+    assocBusy = true;
+    setAssocSwitch(on, true);
+    assocToggle.disabled = true;
+    let ok = false;
+    let error = '';
+    try {
+      const res = await window.assocAPI.set(on);
+      ok = !!(res && res.ok);
+      error = (res && res.error) || '';
+    } catch (err) {
+      ok = false;
+      error = (err && err.message) || String(err);
+    }
+    if (ok) {
+      defaultTextManagerOn = on;
+      showFileToast(on ? '已成功设置为默认文本管理器' : '已取消默认文本管理器');
+    } else {
+      setAssocSwitch(!on, true);
+      showFileToast('设置失败：' + (error || '未知错误'));
+    }
+    assocToggle.disabled = false;
+    assocBusy = false;
+  }
+  if (assocToggle) assocToggle.addEventListener('click', (e) => { e.stopPropagation(); toggleDefaultManager(); });
+  if (assocToggleRow) assocToggleRow.addEventListener('click', (e) => {
+    if (e.target === assocToggle) return;
+    toggleDefaultManager();
+  });
   sdlgReset.addEventListener('click', () => {
     state.settings.headingKeys = { ...DEFAULT_HEADING_KEYS };
     saveHeadingKeys();
@@ -953,7 +1336,7 @@
     e.preventDefault();
     // 在快捷键这层按 Esc 先退回选项列表，退到头了再按一次才真正收起面板，
     // 跟点 ‹ 返回箭头是同一件事。
-    if (stgPageKb.style.display !== 'none') showSettingsPage(stgPageMenu);
+    if (stgPageKb.style.display !== 'none' || (stgPageAssoc && stgPageAssoc.style.display !== 'none')) showSettingsPage(stgPageMenu);
     else closeSettingsDlg();
   });
 
@@ -980,6 +1363,7 @@
     const note = state.notes.find((n) => n.id === noteId);
     if (!note) return;
     if (folderId) note.folderId = folderId; else delete note.folderId;
+    touchFolder(folderId);
     scheduleSave();
     renderList(searchInput.value);
   }
@@ -1039,6 +1423,17 @@
       if (hiding) note.archived = true; else delete note.archived;
       delete note.archivedAt;
       // 刻意不动 updatedAt：这是整理动作而不是编辑，改了会把这条顶到分组最前面。
+      // 收纳的若是正在看的这篇（或它底下的子页面），右侧切走，跟删除当前篇一样：
+      // 换到另一篇未隐藏的顶层文本；没有其他可显示的就走空编辑器。取消隐藏不改正在看的是哪篇。
+      if (hiding) {
+        const hiddenIds = descendantIds(id);
+        hiddenIds.add(id);
+        if (state.selectedId === id) {
+          const next = pickFallbackNote(id);
+          state.selectedId = next ? next.id : null;
+        }
+        if (hiddenIds.has(state.viewId)) state.viewId = state.selectedId;
+      }
       scheduleSave();
       renderList(searchInput.value);
       renderEditor();
@@ -1048,13 +1443,15 @@
     // 缩进"已隐藏 N 个"里；其余情况行本来就还在看得见的地方，直接重渲染。
     const gid = note.folderId && state.folders.some((f) => f.id === note.folderId) ? note.folderId : UNFILED_ID;
     const row = hiding && !hiddenOpen.has(gid)
-      ? noteList.querySelector(`.note-row[data-id="${id}"]`)
+      ? queryNoteList(`.note-row[data-id="${id}"]`)
       : null;
     if (row) collapseRows([row], commit);
     else commit();
   }
 
   async function removeNote(id) {
+    const existing = findNote(id);
+    if (isFileNote(existing)) { await closeExternalFile(id); return; }
     const note = state.notes.find((n) => n.id === id);
     if (!note) return;
     const ok = await askConfirm({
@@ -1067,8 +1464,8 @@
     gone.add(id);
     state.notes = state.notes.filter((n) => !gone.has(n.id));
     if (state.selectedId === id) {
-      const rest = state.notes.filter((n) => !n.archived && !n.parentId).sort((a, b) => b.updatedAt - a.updatedAt);
-      state.selectedId = rest[0] ? rest[0].id : null;
+      const next = pickFallbackNote(id);
+      state.selectedId = next ? next.id : null;
     }
     if (gone.has(state.viewId)) state.viewId = state.selectedId;
     scheduleSave();
@@ -1076,7 +1473,159 @@
     renderEditor();
   }
 
-  // --- editor -----------------------------------------------------------------
+
+  function pickFallbackNote(exceptId) {
+    const files = (state.openFiles || []).filter((n) => n.id !== exceptId)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    if (files[0]) return files[0];
+    const rest = state.notes.filter((n) => !n.archived && !n.parentId && n.id !== exceptId)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    return rest[0] || null;
+  }
+
+  function persistOpenFiles() {
+    const paths = (state.openFiles || []).map((n) => n.filePath).filter(Boolean);
+    window.settingsAPI.save({ openFilePaths: paths }).catch((err) => console.error('保存已打开文件失败', err));
+  }
+
+  const fileEditor = document.getElementById('fileEditor');
+  const fileHl = document.getElementById('fileHl');
+  const fileText = document.getElementById('fileText');
+  const fileToast = document.getElementById('fileToast');
+  let fileSaveTimer = null;
+  let fileToastTimer = null;
+
+  function showFileToast(text) {
+    if (!fileToast) return;
+    fileToast.textContent = text;
+    fileToast.classList.add('show');
+    clearTimeout(fileToastTimer);
+    fileToastTimer = setTimeout(() => fileToast.classList.remove('show'), 1800);
+  }
+
+  function fileLangOf(note) {
+    if (!note || !note.filePath) return 'txt';
+    const base = String(note.filePath).split(/[/\\]/).pop() || '';
+    const i = base.lastIndexOf('.');
+    const ext = i >= 0 ? base.slice(i) : '';
+    return (window.fileHighlight && window.fileHighlight.langFromExt(ext)) || 'txt';
+  }
+
+  function refreshFileHighlight() {
+    if (!fileHl || !fileText) return;
+    const text = fileText.value;
+    const lang = fileLangOf(getViewNote());
+    const html = window.fileHighlight
+      ? window.fileHighlight.highlight(text, lang)
+      : String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    fileHl.innerHTML = html + '\n';
+    fileHl.scrollTop = fileText.scrollTop;
+    fileHl.scrollLeft = fileText.scrollLeft;
+  }
+
+  function syncFileScroll() {
+    if (!fileHl || !fileText) return;
+    fileHl.scrollTop = fileText.scrollTop;
+    fileHl.scrollLeft = fileText.scrollLeft;
+  }
+
+  async function flushFileSave(note) {
+    clearTimeout(fileSaveTimer);
+    if (!isFileNote(note)) return false;
+    if (getViewNote() === note && fileText && fileEditor && fileEditor.style.display !== 'none') {
+      note.content = fileText.value;
+    }
+    if (note.content === note.savedContent) return false;
+    if (!window.filesAPI) return false;
+    const res = await window.filesAPI.write(note.filePath, note.content, note.encoding || 'utf8');
+    if (!res || !res.ok) {
+      if (editorMeta) editorMeta.textContent = '保存失败：' + ((res && res.error) || '未知错误');
+      return false;
+    }
+    note.savedContent = note.content;
+    note.dirty = false;
+    if (res.mtimeMs) note.updatedAt = res.mtimeMs;
+    showFileToast('已保存当前文件');
+    return true;
+  }
+
+  function scheduleFileSave(note) {
+    if (!isFileNote(note)) return;
+    if (fileText && getViewNote() === note) note.content = fileText.value;
+    note.dirty = note.content !== note.savedContent;
+    note.updatedAt = Date.now();
+    renderList(searchInput.value);
+    updateEditorCounts();
+    refreshFileHighlight();
+    clearTimeout(fileSaveTimer);
+    fileSaveTimer = setTimeout(() => { flushFileSave(note).catch((err) => console.error('自动保存失败', err)); }, 600);
+  }
+
+  async function closeExternalFile(id) {
+    const note = (state.openFiles || []).find((n) => n.id === id);
+    if (!note) return;
+    if (getViewNote() === note && fileText && fileEditor && fileEditor.style.display !== 'none') {
+      note.content = fileText.value;
+    }
+    if (note.content !== note.savedContent) await flushFileSave(note);
+    state.openFiles = state.openFiles.filter((n) => n.id !== id);
+    persistOpenFiles();
+    if (state.selectedId === id || state.viewId === id) {
+      const next = pickFallbackNote(id);
+      state.selectedId = next ? next.id : null;
+      state.viewId = state.selectedId;
+    }
+    renderList(searchInput.value);
+    renderEditor();
+  }
+
+  async function openExternalFiles(paths, selectLast) {
+    const opened = [];
+    for (const raw of paths || []) {
+      if (!window.filesAPI) break;
+      const res = await window.filesAPI.read(raw);
+      if (!res || !res.ok) {
+        const why = res && res.error === 'binary' ? '这不是文本文件' : ((res && res.error === 'too-large') ? '文件太大' : ((res && res.error) || '无法打开'));
+        showFileToast(why + '：' + String(raw).split(/[/\\]/).pop());
+        continue;
+      }
+      const id = fileNoteId(res.path);
+      let note = (state.openFiles || []).find((n) => n.id === id);
+      if (!note) {
+        note = {
+          id,
+          filePath: res.path,
+          heading: String(res.path).split(/[/\\]/).pop(),
+          content: res.text,
+          savedContent: res.text,
+          encoding: res.encoding,
+          createdAt: res.mtimeMs || Date.now(),
+          updatedAt: res.mtimeMs || Date.now(),
+        };
+        state.openFiles.push(note);
+      } else if (!note.dirty && note.content === note.savedContent) {
+        note.content = res.text;
+        note.savedContent = res.text;
+        note.encoding = res.encoding;
+        note.updatedAt = res.mtimeMs || Date.now();
+      }
+      opened.push(note);
+    }
+    if (opened.length) {
+      persistOpenFiles();
+      if (sidebarPage !== 'unfiled') setSidebarPage('unfiled', true);
+      if (selectLast !== false) {
+        const last = opened[opened.length - 1];
+        state.selectedId = last.id;
+        state.viewId = last.id;
+      }
+      renderList(searchInput.value);
+      renderEditor();
+    }
+    return opened;
+  }
+
+    // --- editor -----------------------------------------------------------------
 
   function renderEditorMeta() {
     const note = getViewNote();
@@ -1147,7 +1696,7 @@
   function saveViewState() {
     if (viewSaveTimer) { clearTimeout(viewSaveTimer); viewSaveTimer = null; }
     // 顺手丢掉已删除文本的位置，不让 settings.json 越攒越大。
-    const alive = new Set(state.notes.map((n) => n.id));
+    const alive = new Set(state.notes.map((n) => n.id).concat((state.openFiles || []).map((n) => n.id)));
     const pos = {};
     for (const [id, top] of scrollPos) if (alive.has(id) && top > 0) pos[id] = Math.round(top);
     window.settingsAPI.save({ lastNoteId: renderedNoteId, scrollPos: pos })
@@ -1190,32 +1739,68 @@
     // 先把当前这篇的位置记下来（包括重绘同一篇的情况，比如收纳/改文件夹后
     // 也会走到这里，不该把人弹回顶部）。
     if (renderedNoteId && !restoringScroll && editorWrap.style.display !== 'none') {
-      scrollPos.set(renderedNoteId, editor.scrollTop);
+      const prev = findNote(renderedNoteId);
+      if (isFileNote(prev) && fileText) scrollPos.set(renderedNoteId, fileText.scrollTop);
+      else scrollPos.set(renderedNoteId, editor.scrollTop);
+      if (isFileNote(prev) && prev.id !== (getViewNote() && getViewNote().id)) {
+        flushFileSave(prev).catch((err) => console.error('切换前保存失败', err));
+      }
     }
     const note = getViewNote();
     if (!note) {
       editorEmpty.style.display = 'flex';
       editorWrap.style.display = 'none';
+      if (fileEditor) fileEditor.style.display = 'none';
       renderedNoteId = null;
+      scheduleCodeBoxCopyButtons();
+      updateEditorCounts();
       return;
     }
     editorEmpty.style.display = 'none';
     editorWrap.style.display = 'flex';
+    const fileMode = isFileNote(note);
+    if (editor) editor.style.display = fileMode ? 'none' : '';
+    if (fileEditor) fileEditor.style.display = fileMode ? 'block' : 'none';
+    if (depthRail) depthRail.style.display = fileMode ? 'none' : '';
+    editorHeading.readOnly = !!fileMode;
+    if (fileMode) {
+      editorHeading.value = note.heading || '';
+      editorHeading.placeholder = '文件名';
+      editorMeta.textContent = note.filePath || '';
+      if (subCrumb) { subCrumb.innerHTML = ''; subCrumb.style.display = 'none'; }
+      if (fileText) {
+        fileText.value = note.content || '';
+        refreshFileHighlight();
+      }
+      if (renderedNoteId !== note.id) scheduleViewSave();
+      renderedNoteId = note.id;
+      restoreEditorScroll(note.id);
+      if (fileText && scrollPos.has(note.id)) fileText.scrollTop = scrollPos.get(note.id);
+      syncFileScroll();
+      scheduleCodeBoxCopyButtons();
+      updateEditorCounts();
+      return;
+    }
     editorHeading.value = note.heading || '';
     editorHeading.placeholder = note.parentId ? '子页面标题' : '标题（留空则用下面正文首行）';
     editor.innerHTML = note.content || '';
     normalizeSubLinks();
+    const linksRewritten = decorateNoteLinks();
     renderCrumb(note);
     renderDepth(note);
     if (renderedNoteId !== note.id) scheduleViewSave();
     renderedNoteId = note.id;
     renderEditorMeta();
     restoreEditorScroll(note.id);
+    // 以前自动抓过网页标题的链接，打开时改回显示网址本身并照常存盘。
+    if (linksRewritten) handleEditorInput();
+    scheduleCodeBoxCopyButtons();
+    updateEditorCounts();
   }
 
   function handleHeadingInput() {
     const note = getViewNote();
-    if (!note) return;
+    if (!note || isFileNote(note)) return;
     note.heading = editorHeading.value;
     touchNote(note);
     if (note.parentId) {
@@ -1230,7 +1815,10 @@
 
   function handleEditorInput() {
     const note = getViewNote();
-    if (!note) return;
+    if (!note || isFileNote(note)) {
+      updateEditorCounts();
+      return;
+    }
     normalizeSubLinks();
     // Chromium's contenteditable often leaves a stray <br> behind after the
     // last character is deleted, which breaks the :empty placeholder and
@@ -1238,11 +1826,13 @@
     if (!editor.textContent.trim() && !editor.querySelector('img, .code-box') && editor.innerHTML !== '') {
       editor.innerHTML = '';
     }
-    note.content = editor.innerHTML;
+    note.content = stripCodeBoxCopyUi(editor.innerHTML);
     touchNote(note);
     renderList(searchInput.value);
     renderEditorMeta();
     scheduleSave();
+    scheduleCodeBoxCopyButtons();
+    updateEditorCounts();
   }
 
   function insertImageAtCaret(dataUrl) {
@@ -1362,19 +1952,288 @@
     await navigator.clipboard.writeText(box.innerText.replace(/\n$/, ''));
   }
 
+  // 代码框右上角「复制」是 #editor 外面的浮层按钮，不进 editor.innerHTML，
+  // 所以也不会写进 notes.json。位置按框的 getBoundingClientRect 对齐。
+  const codeBoxCopyLayer = document.getElementById('codeBoxCopyLayer');
+  const codeBoxCopyBtns = new Map();
+  let codeBoxCopySyncRaf = 0;
+
+  function stripCodeBoxCopyUi(html) {
+    if (!html || !(html.includes('code-box-copy') || html.includes('editor-counts') || html.includes('editorCounts'))) return html;
+    const wrap = document.createElement('div');
+    wrap.innerHTML = html;
+    wrap.querySelectorAll('.code-box-copy-btn, #codeBoxCopyLayer, #editorCounts, .editor-counts').forEach((el) => el.remove());
+    return wrap.innerHTML;
+  }
+
+  // 当前这篇笔记正文的字数、行数。只读 #editor 里的可见文字，不含标题栏、
+  // 代码框「复制」按钮等界面。空笔记计 0 行 0 字；换行符不计入字数，
+  // 但会增加行数。
+  const editorCounts = document.getElementById('editorCounts');
+
+  function computeEditorCounts() {
+    // 只统计 #editor 正文：不含标题栏、不含「创建于 / 更新于」那一行，
+    // 也不含左下角计数本身和代码框「复制」按钮。
+    const raw = (isFileNote(getViewNote()) && fileText) ? fileText.value : (editor.innerText || '');
+    const text = (raw || '').replace(/\u00a0/g, ' ').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const body = (text === '' || text === '\n') ? '' : text;
+    const chars = body.replace(/\n/g, '').length;
+    const lines = body === '' ? 0 : body.split('\n').length;
+    const bytes = new TextEncoder().encode(body).length;
+    return { chars, lines, bytes };
+  }
+
+  function formatBodySize(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) {
+      const n = bytes / 1024;
+      return (Number.isInteger(n) ? String(n) : n.toFixed(1)) + ' KB';
+    }
+    const n = bytes / (1024 * 1024);
+    return (Number.isInteger(n) ? String(n) : n.toFixed(1)) + ' MB';
+  }
+
+  function updateEditorCounts() {
+    if (!editorCounts) return;
+    if (!editorWrap || editorWrap.style.display === 'none' || !getViewNote()) {
+      editorCounts.textContent = '字数 0 · 行数 0 · 大小 0 B';
+      return;
+    }
+    const { chars, lines, bytes } = computeEditorCounts();
+    editorCounts.textContent = '字数 ' + chars + ' · 行数 ' + lines + ' · 大小 ' + formatBodySize(bytes);
+  }
+
+  function scheduleCodeBoxCopyButtons() {
+    syncCodeBoxCopyButtons();
+    if (codeBoxCopySyncRaf) cancelAnimationFrame(codeBoxCopySyncRaf);
+    codeBoxCopySyncRaf = requestAnimationFrame(() => {
+      codeBoxCopySyncRaf = 0;
+      syncCodeBoxCopyButtons();
+    });
+    // 隐藏或未聚焦的窗口里 rAF 可能被暂停，用 timeout 兜底，避免新框没有按钮。
+    clearTimeout(scheduleCodeBoxCopyButtons._t);
+    scheduleCodeBoxCopyButtons._t = setTimeout(syncCodeBoxCopyButtons, 32);
+  }
+
+  function syncCodeBoxCopyButtons() {
+    if (!codeBoxCopyLayer) return;
+    if (!editorWrap || editorWrap.style.display === 'none') {
+      codeBoxCopyLayer.style.display = 'none';
+      codeBoxCopyLayer.replaceChildren();
+      codeBoxCopyBtns.clear();
+      return;
+    }
+    const wrapRect = editorWrap.getBoundingClientRect();
+    const edRect = editor.getBoundingClientRect();
+    codeBoxCopyLayer.style.display = 'block';
+    codeBoxCopyLayer.style.left = `${edRect.left - wrapRect.left}px`;
+    codeBoxCopyLayer.style.top = `${edRect.top - wrapRect.top}px`;
+    codeBoxCopyLayer.style.width = `${edRect.width}px`;
+    codeBoxCopyLayer.style.height = `${edRect.height}px`;
+
+    const boxes = [...editor.querySelectorAll('.code-box')];
+    const live = new Set(boxes);
+    for (const [box, btn] of [...codeBoxCopyBtns]) {
+      if (!live.has(box) || !editor.contains(box)) {
+        btn.remove();
+        codeBoxCopyBtns.delete(box);
+      }
+    }
+    for (const box of boxes) {
+      let btn = codeBoxCopyBtns.get(box);
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'code-box-copy-btn';
+        btn.textContent = '复制';
+        btn.title = '复制代码框里的文字';
+        btn.tabIndex = -1;
+        btn.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          copyCodeBox(box).then(() => {
+            if (!btn.isConnected) return;
+            btn.textContent = '已复制';
+            clearTimeout(btn._resetTimer);
+            btn._resetTimer = setTimeout(() => {
+              if (btn.isConnected) btn.textContent = '复制';
+              scheduleCodeBoxCopyButtons();
+            }, 1200);
+            scheduleCodeBoxCopyButtons();
+          }).catch((err) => console.error('复制失败', err));
+        });
+        codeBoxCopyLayer.appendChild(btn);
+        codeBoxCopyBtns.set(box, btn);
+      }
+      const boxRect = box.getBoundingClientRect();
+      const bh = btn.offsetHeight || 18;
+      const bw = btn.offsetWidth || 36;
+      const top = boxRect.top - edRect.top - bh - 2;
+      const left = boxRect.right - edRect.left - bw;
+      btn.style.top = `${top}px`;
+      btn.style.left = `${left}px`;
+      const inView = boxRect.bottom > edRect.top && boxRect.top < edRect.bottom;
+      btn.style.visibility = inView ? 'visible' : 'hidden';
+    }
+  }
+
+  editor.addEventListener('scroll', syncCodeBoxCopyButtons, { passive: true });
+  window.addEventListener('resize', scheduleCodeBoxCopyButtons);
+  if (typeof ResizeObserver === 'function') {
+    const copyBtnResizeObs = new ResizeObserver(() => scheduleCodeBoxCopyButtons());
+    copyBtnResizeObs.observe(editor);
+    if (editorWrap) copyBtnResizeObs.observe(editorWrap);
+  }
+
+  if (typeof MutationObserver === 'function') {
+    const copyBtnMutObs = new MutationObserver(() => scheduleCodeBoxCopyButtons());
+    copyBtnMutObs.observe(editor, { childList: true, subtree: true });
+  }
+
+
   // 框里回车＝框内换行（默认行为会把 <pre> 劈成两个框）；Tab＝缩进两格，
-  // 不让焦点跳走。
+  // 不让焦点跳走。Chromium 在 <pre> 里 execCommand('insertLineBreak') 经常
+  // 是空操作，所以改插真正的换行符，并在末尾空行垫一个 <br> 把高度撑起来。
+  function padCodeBoxTrailingBr(box) {
+    if (!box.lastChild) {
+      box.appendChild(document.createElement('br'));
+      return;
+    }
+    const last = box.lastChild;
+    if (last.nodeName === 'BR') return;
+    if (last.nodeType === 3 && last.data.endsWith('\n')) {
+      box.appendChild(document.createElement('br'));
+    }
+  }
+
+  function insertBreakInCodeBox(box) {
+    const sel = window.getSelection();
+    if (!sel.rangeCount) return;
+    let range = sel.getRangeAt(0);
+    // 选区跨出了框：只在框内光标处换行，不删框外的内容。
+    if (!box.contains(range.startContainer) || !box.contains(range.endContainer)) {
+      if (box.contains(range.startContainer)) range = range.cloneRange(), range.collapse(true);
+      else if (box.contains(range.endContainer)) range = range.cloneRange(), range.collapse(false);
+      else return;
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    // 光标若落在末尾垫着的 <br> 后面，先挪到它前面，换行才还在框的行模型里。
+    if (sel.isCollapsed && box.lastChild && box.lastChild.nodeName === 'BR') {
+      const r = sel.getRangeAt(0);
+      if (r.startContainer === box && r.startOffset === box.childNodes.length) {
+        r.setStartBefore(box.lastChild);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+    }
+
+    const beforeHTML = box.innerHTML;
+    if (document.execCommand('insertText', false, '\n') && box.innerHTML !== beforeHTML) {
+      const html = box.innerHTML;
+      padCodeBoxTrailingBr(box);
+      if (box.innerHTML !== html) handleEditorInput();
+      return;
+    }
+
+    range = sel.getRangeAt(0);
+    if (!range.collapsed && box.contains(range.startContainer) && box.contains(range.endContainer)) {
+      range.deleteContents();
+    }
+    const nl = document.createTextNode('\n');
+    range.insertNode(nl);
+    const caret = document.createRange();
+    caret.setStartAfter(nl);
+    caret.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(caret);
+    padCodeBoxTrailingBr(box);
+    handleEditorInput();
+  }
+
+  // 框里粘贴不能走 execCommand('insertText')：Chromium 遇到换行/空行会把
+  // 这一个 <pre class="code-box"> 拆成好多份，每一段都变成独立的框。
+  // 这里自己把文字（换行原样保留）插进同一个框。
+  function insertTextInCodeBox(box, text) {
+    const sel = window.getSelection();
+    if (!sel.rangeCount) return;
+    let range = sel.getRangeAt(0);
+    if (!box.contains(range.startContainer) || !box.contains(range.endContainer)) {
+      if (box.contains(range.startContainer)) range = range.cloneRange(), range.collapse(true);
+      else if (box.contains(range.endContainer)) range = range.cloneRange(), range.collapse(false);
+      else {
+        range = document.createRange();
+        if (box.lastChild && box.lastChild.nodeName === 'BR') range.setStartBefore(box.lastChild);
+        else { range.selectNodeContents(box); range.collapse(false); }
+        range.collapse(true);
+      }
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    if (sel.isCollapsed && box.lastChild && box.lastChild.nodeName === 'BR') {
+      const r = sel.getRangeAt(0);
+      if (r.startContainer === box && r.startOffset === box.childNodes.length) {
+        r.setStartBefore(box.lastChild);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+    }
+    range = sel.getRangeAt(0);
+    if (!range.collapsed && box.contains(range.startContainer) && box.contains(range.endContainer)) {
+      range.deleteContents();
+    }
+    const raw = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    if (!raw) return;
+    const node = document.createTextNode(raw);
+    range.insertNode(node);
+    const caret = document.createRange();
+    caret.setStartAfter(node);
+    caret.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(caret);
+    padCodeBoxTrailingBr(box);
+  }
+
   editor.addEventListener('keydown', (e) => {
     if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Tab')) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     const sel = window.getSelection();
     if (!sel.rangeCount || !editor.contains(sel.anchorNode)) return;
     const el = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
-    if (!el.closest('.code-box')) return;
+    const box = el && el.closest('.code-box');
+    if (!box || !editor.contains(box)) return;
     e.preventDefault();
     e.stopImmediatePropagation(); // 序号接龙的回车处理不要再接手
-    if (e.key === 'Enter') document.execCommand('insertLineBreak');
+    if (e.key === 'Enter') insertBreakInCodeBox(box);
     else if (!e.shiftKey) document.execCommand('insertText', false, '  ');
+  });
+
+  // 光标或选区在某个代码框里时，Ctrl+A（macOS 上是 Cmd+A）只选这个框里的
+  // 全部文字。浏览器默认会把整个 contenteditable 编辑器都选上。
+  // 选区跨出这个框（或两个框之间）时不插手，仍按整篇全选。
+  editor.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (!((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'a' || e.key === 'A'))) return;
+    const sel = window.getSelection();
+    if (!sel.rangeCount || !editor.contains(sel.anchorNode)) return;
+    const startEl = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+    const focus = sel.focusNode || sel.anchorNode;
+    const endEl = focus.nodeType === 1 ? focus : focus.parentElement;
+    const startBox = startEl && startEl.closest('.code-box');
+    const endBox = endEl && endEl.closest('.code-box');
+    if (!startBox || startBox !== endBox || !editor.contains(startBox)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const range = document.createRange();
+    range.selectNodeContents(startBox);
+    sel.removeAllRanges();
+    sel.addRange(range);
   });
 
   // --- 随手算：打 "11+22"（或 "11+22="）光标后面浮出灰色的 "= 33"，按 Tab 写进正文 ---
@@ -1650,6 +2509,291 @@
   // 不入（黑字在深色底上根本看不见），要么有安全隐患。
   // Ctrl+Shift+V 或右键「粘贴为纯文本」只要文字。框（code-box）里永远只粘纯文字。
 
+  // --- 网页链接 -----------------------------------------------------------------
+  // 粘贴 http(s)（或 www.）网址会变成可点的 <a class="note-link">：可见文字就是网址本身，
+  // 不再去抓网页标题。悬停和右键「复制链接」用的也是这个地址。
+  // 点击走系统默认浏览器（notesAPI.openExternal），不在笔记窗口里打开。
+
+  const URL_IN_TEXT = /(?:https?:\/\/|www\.)[^\s<>"'`\u3000-\u303F\uFF00-\uFF65]+/gi;
+
+  function isSafeHttpUrl(raw) {
+    if (typeof raw !== 'string' || !raw || raw.length > 2048) return false;
+    try {
+      const u = new URL(raw);
+      return u.protocol === 'http:' || u.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
+
+  // 句子末尾常被一起复制进来的标点不算网址的一部分。括号只有多出来的才剥：
+  // https://en.wikipedia.org/wiki/Foo_(bar) 这种配对的要留下。
+  function trimUrlCandidate(raw) {
+    let s = String(raw || '');
+    s = s.replace(/[.,;:!?，。；：！？、]+$/g, '');
+    const pairs = { ')': '(', ']': '[', '}': '{', '》': '《', '」': '「', '』': '『', '>': '<' };
+    while (s.length) {
+      const last = s[s.length - 1];
+      const open = pairs[last];
+      if (!open) break;
+      const opens = [...s].filter((c) => c === open).length;
+      const closes = [...s].filter((c) => c === last).length;
+      if (closes > opens) s = s.slice(0, -1);
+      else break;
+    }
+    return s;
+  }
+
+  function normalizeHref(raw) {
+    let s = trimUrlCandidate(String(raw || '').trim());
+    if (!s) return null;
+    if (/^www\./i.test(s)) s = 'https://' + s;
+    return isSafeHttpUrl(s) ? s : null;
+  }
+
+  function makeNoteLink(href, text) {
+    const a = document.createElement('a');
+    a.className = 'note-link';
+    a.setAttribute('href', href);
+    a.setAttribute('title', href);
+    a.setAttribute('rel', 'noopener noreferrer');
+    a.textContent = text || href;
+    return a;
+  }
+
+  function decorateNoteLinks(root) {
+    const scope = root || editor;
+    let rewritten = false;
+    for (const a of [...scope.querySelectorAll('a')]) {
+      if (a.closest('.code-box')) continue;
+      const href = normalizeHref(a.getAttribute('href') || '');
+      if (!href) {
+        const parent = a.parentNode;
+        if (!parent) continue;
+        while (a.firstChild) parent.insertBefore(a.firstChild, a);
+        a.remove();
+        continue;
+      }
+      a.classList.add('note-link');
+      a.setAttribute('href', href);
+      a.setAttribute('title', href);
+      a.setAttribute('rel', 'noopener noreferrer');
+      a.removeAttribute('target');
+      a.removeAttribute('onclick');
+      const visible = (a.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+      if (visible !== href) {
+        a.textContent = href;
+        rewritten = true;
+      }
+    }
+    return rewritten;
+  }
+
+  function linkifyTextNode(node) {
+    const text = node.data;
+    const re = new RegExp(URL_IN_TEXT.source, 'gi');
+    const pieces = [];
+    let last = 0;
+    let found = false;
+    let m;
+    while ((m = re.exec(text))) {
+      const raw = m[0];
+      const trimmed = trimUrlCandidate(raw);
+      const href = normalizeHref(trimmed);
+      if (!href) continue;
+      if (m.index > last) pieces.push(document.createTextNode(text.slice(last, m.index)));
+      pieces.push(makeNoteLink(href, href));
+      const trail = raw.slice(trimmed.length);
+      if (trail) pieces.push(document.createTextNode(trail));
+      last = m.index + raw.length;
+      found = true;
+    }
+    if (!found) return false;
+    if (last < text.length) pieces.push(document.createTextNode(text.slice(last)));
+    const parent = node.parentNode;
+    for (const p of pieces) parent.insertBefore(p, node);
+    node.remove();
+    return true;
+  }
+
+  function shouldSkipLinkify(node) {
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    return !el || !!el.closest('a, .code-box, code, pre, script, style, .sub-link, .sub-go, .chk-box');
+  }
+
+  function linkifyRoot(root) {
+    const walk = (n) => {
+      if (n.nodeType === 3) {
+        if (!shouldSkipLinkify(n)) linkifyTextNode(n);
+        return;
+      }
+      if (n.nodeType !== 1) return;
+      if (n.matches && n.matches('a, .code-box, code, pre, script, style, .sub-link, .sub-go, .chk-box')) return;
+      for (const c of [...n.childNodes]) walk(c);
+    };
+    walk(root);
+  }
+
+  function linkifyHtmlString(html) {
+    const box = document.createElement('div');
+    box.innerHTML = html;
+    linkifyRoot(box);
+    decorateNoteLinks(box);
+    return box.innerHTML;
+  }
+
+  // 纯文本里的网址转成链接 HTML。没有网址就返回 null，调用方继续走 insertText，
+  // 免得把换行从「一段一行」变成一堆 <br>。
+  function linkifyPlainTextToHTML(text) {
+    const src = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const re = new RegExp(URL_IN_TEXT.source, 'gi');
+    if (!re.test(src)) return null;
+    re.lastIndex = 0;
+    let out = '';
+    let last = 0;
+    let found = false;
+    let m;
+    const br = (s) => escHTML(s).replace(/\n/g, '<br>');
+    while ((m = re.exec(src))) {
+      const raw = m[0];
+      const trimmed = trimUrlCandidate(raw);
+      const href = normalizeHref(trimmed);
+      if (!href) continue;
+      out += br(src.slice(last, m.index));
+      const a = makeNoteLink(href, href);
+      out += a.outerHTML;
+      out += br(raw.slice(trimmed.length));
+      last = m.index + raw.length;
+      found = true;
+    }
+    if (!found) return null;
+    out += br(src.slice(last));
+    return out;
+  }
+
+  async function copyNoteLink(linkEl) {
+    const href = normalizeHref(linkEl.getAttribute('href') || '') || '';
+    if (!href) return;
+    try {
+      await navigator.clipboard.writeText(href);
+    } catch (err) {
+      console.error('复制链接失败', err);
+    }
+  }
+
+  // 复制/剪切选区里如果有网页链接：富文本保留可点的真实 href，纯文本一般就是网址。
+  // 可见文字若还不是网址（少见），则写成「文字 (https://…)」。
+  // 选区里没有 .note-link 时不插手，图片、框、普通文字走浏览器默认复制。
+  // 右键「复制链接」仍只复制地址，走上面的 copyNoteLink。
+  function formatNoteLinkPlain(a) {
+    const href = normalizeHref(a.getAttribute('href') || '') || (a.getAttribute('href') || '').trim();
+    const text = (a.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!href) return text;
+    if (!text || text === href) return href;
+    const hrefBare = href.replace(/^https?:\/\//i, '');
+    if (text === hrefBare) return href;
+    if (text.includes(href) || (hrefBare && text.includes(hrefBare))) return text;
+    return text + ' (' + href + ')';
+  }
+
+  function selectionIntersectsEditor(range) {
+    const root = range.commonAncestorContainer;
+    if (editor.contains(root)) return true;
+    return root.nodeType === 1 && root.contains(editor);
+  }
+
+  function selectionHasNoteLink() {
+    const sel = window.getSelection();
+    if (!sel.rangeCount || sel.isCollapsed) return false;
+    for (let i = 0; i < sel.rangeCount; i++) {
+      const r = sel.getRangeAt(i);
+      if (!selectionIntersectsEditor(r)) continue;
+      const startEl = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement;
+      const endEl = r.endContainer.nodeType === 1 ? r.endContainer : r.endContainer.parentElement;
+      const startLink = startEl && startEl.closest && startEl.closest('a.note-link');
+      const endLink = endEl && endEl.closest && endEl.closest('a.note-link');
+      if ((startLink && editor.contains(startLink)) || (endLink && editor.contains(endLink))) return true;
+      const frag = r.cloneContents();
+      if (frag.querySelector && frag.querySelector('a.note-link')) return true;
+    }
+    return false;
+  }
+
+  const COPY_BLOCK_TAGS = new Set(['DIV', 'P', 'H1', 'H2', 'H3', 'H4', 'LI', 'PRE', 'BLOCKQUOTE', 'TR', 'TABLE', 'UL', 'OL', 'HR']);
+
+  function plainTextFromClonedRoot(root) {
+    let out = '';
+    const walk = (n) => {
+      if (n.nodeType === 3) {
+        out += n.data.replace(/\u00a0/g, ' ');
+        return;
+      }
+      if (n.nodeType !== 1) return;
+      if (n.classList && (n.classList.contains('chk-box') || n.classList.contains('sub-go'))) return;
+      if (n.tagName === 'A' && n.classList.contains('note-link')) {
+        out += formatNoteLinkPlain(n);
+        return;
+      }
+      if (n.tagName === 'BR') { out += '\n'; return; }
+      if (n.tagName === 'IMG') return;
+      const block = COPY_BLOCK_TAGS.has(n.tagName) || (n.classList && n.classList.contains('chk-item'));
+      if ((n.tagName === 'TD' || n.tagName === 'TH') && out && !out.endsWith('\n') && !out.endsWith('\t')) out += '\t';
+      if (block && out && !out.endsWith('\n')) out += '\n';
+      for (const c of n.childNodes) walk(c);
+      if (block && !out.endsWith('\n')) out += '\n';
+    };
+    walk(root);
+    return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
+  }
+
+  function wrapLinkPartialClone(range, holder) {
+    const ancestor = range.commonAncestorContainer;
+    const el = ancestor.nodeType === 1 ? ancestor : ancestor.parentElement;
+    const link = el && el.closest && el.closest('a.note-link');
+    if (link && editor.contains(link) && link.contains(range.startContainer) && link.contains(range.endContainer)) {
+      const a = link.cloneNode(false);
+      a.appendChild(range.cloneContents());
+      if (!a.textContent.trim()) {
+        const href = normalizeHref(a.getAttribute('href') || '') || a.getAttribute('href') || '';
+        a.textContent = href;
+      }
+      holder.appendChild(a);
+      return;
+    }
+    holder.appendChild(range.cloneContents());
+  }
+
+  function clonedEditorSelection() {
+    const sel = window.getSelection();
+    const holder = document.createElement('div');
+    for (let i = 0; i < sel.rangeCount; i++) {
+      const r = sel.getRangeAt(i);
+      if (!selectionIntersectsEditor(r)) continue;
+      wrapLinkPartialClone(r, holder);
+    }
+    return holder;
+  }
+
+  function onEditorCopyOrCut(e) {
+    if (e.defaultPrevented || !e.clipboardData || !selectionHasNoteLink()) return;
+    const holder = clonedEditorSelection();
+    const html = holder.innerHTML;
+    const text = plainTextFromClonedRoot(holder);
+    if (!html && !text) return;
+    e.preventDefault();
+    if (html) {
+      e.clipboardData.setData('text/html', '<html><body><!--StartFragment-->' + html + '<!--EndFragment--></body></html>');
+    }
+    e.clipboardData.setData('text/plain', text);
+    if (e.type === 'cut') {
+      document.execCommand('delete');
+      handleEditorInput();
+    }
+  }
+
+  document.addEventListener('copy', onEditorCopyOrCut);
+  document.addEventListener('cut', onEditorCopyOrCut);
+
   const PASTE_TAGS = {
     B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u', S: 's', STRIKE: 's', DEL: 's',
     SUB: 'sub', SUP: 'sup', MARK: 'mark', CODE: 'code', SPAN: 'span', BR: 'br', HR: 'hr', IMG: 'img',
@@ -1659,13 +2803,14 @@
     SECTION: 'div', ARTICLE: 'div', HEADER: 'div', FOOTER: 'div', MAIN: 'div', FIGURE: 'div',
     FIGCAPTION: 'div', ASIDE: 'div', NAV: 'div', DD: 'div', DT: 'div', DL: 'div', CENTER: 'div',
   };
-  // 连内容一起扔掉的标签。其余不认识的（<a>、<font>、Word 的 <o:p>…）拆掉外壳、留下里面的字。
-  // <a> 不留成链接：正文是可编辑区，点了链接会把整个窗口导航走。
+  // 连内容一起扔掉的标签。其余不认识的（<font>、Word 的 <o:p>…）拆掉外壳、留下里面的字。
+  // <a href> 只在是 http(s) 时留下，做成 .note-link；点击由上面的处理函数交给系统浏览器，
+  // 不会把笔记窗口导航走。
   const PASTE_DROP = new Set(['SCRIPT', 'STYLE', 'META', 'LINK', 'TITLE', 'HEAD', 'NOSCRIPT', 'IFRAME',
     'OBJECT', 'EMBED', 'TEMPLATE', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SVG', 'CANVAS', 'VIDEO', 'AUDIO', 'FORM']);
   // 本软件自己的结构（从这篇复制到那篇时）原样保留。子页面链接不在里面——
   // 复制出第二个指向同一子页面的链接，取消其中一个就会把另一个也弄断。
-  const PASTE_OWN_CLASSES = new Set(['txt-strike', 'chk-item', 'chk-box', 'chk-text', 'checked', 'code-box']);
+  const PASTE_OWN_CLASSES = new Set(['txt-strike', 'chk-item', 'chk-box', 'chk-text', 'checked', 'code-box', 'note-link']);
 
   // 文字颜色只在深色玻璃底上看得清时才留：按相对亮度算，太暗的（黑、深蓝、
   // 深灰）丢掉，回落成正文默认的浅色。
@@ -1716,6 +2861,13 @@
         // 子页面链接拆回普通字，↗ 按钮扔掉。
         if (n.classList.contains('sub-go')) continue;
         if (n.classList.contains('sub-link')) { walk(n, dst); continue; }
+        if (name === 'A') {
+          const href = normalizeHref(n.getAttribute('href') || '');
+          if (!href) { walk(n, dst); continue; }
+          const el = makeNoteLink(href, href);
+          dst.appendChild(el);
+          continue;
+        }
         // Google Docs 会把整段包在 <b style="font-weight:normal"> 里，不能真当加粗。
         const fakeBold = (name === 'B' || name === 'STRONG') && /^(normal|[1-5]00)$/.test(n.style.fontWeight);
         const tag = fakeBold ? 'span' : PASTE_TAGS[name];
@@ -1966,11 +3118,20 @@
     const sel = window.getSelection();
     const anchor = sel && sel.anchorNode && editor.contains(sel.anchorNode) ? sel.anchorNode : null;
     const inBox = anchor && (anchor.nodeType === 1 ? anchor : anchor.parentElement).closest('.code-box');
+    // 光标在框里：只把纯文字插进这一个框，不要走后面的 insertText / insertHTML。
+    if (inBox && editor.contains(inBox)) {
+      if (clip.text) {
+        insertTextInCodeBox(inBox, clip.text);
+        handleEditorInput();
+      }
+      return;
+    }
     const plain = plainOnly || !!inBox;
     // 只有纯文字（终端、记事本、Markdown 源码）时，先试着认出里面的结构。
     const fromText = !plain && !clip.html && clip.text ? structuredFromText(clip.text) : null;
     const srcHTML = clip.html || fromText;
-    const html = !plain && srcHTML ? sanitizePastedHTML(srcHTML) : '';
+    let html = !plain && srcHTML ? sanitizePastedHTML(srcHTML) : '';
+    if (html) html = linkifyHtmlString(html);
     // 只有一张图、没有字的 HTML（从网页右键复制图片就是这样）走下面的图片分支，
     // 存成 dataURL，不依赖原网址以后还在不在。
     const htmlHasText = !!html && (!!html.replace(/<[^>]+>/g, '').trim() || !clip.image);
@@ -1981,7 +3142,9 @@
     } else if (clip.image && !plain) {
       insertImageAtCaret(clip.image);
     } else if (clip.text) {
-      document.execCommand('insertText', false, clip.text);
+      const linked = !plain ? linkifyPlainTextToHTML(clip.text) : null;
+      if (linked) document.execCommand('insertHTML', false, linked);
+      else document.execCommand('insertText', false, clip.text);
     } else {
       return;
     }
@@ -2107,6 +3270,7 @@
     if (hitChk && !chkEls.includes(hitChk)) chkEls.push(hitChk);
     const subEl = subLinkAt(e.target);
     const codeEl = e.target.closest('.code-box');
+    const linkEl = e.target.closest('a.note-link, a[href]');
     // 没选中文字时也要出菜单（给"插入代码框"），插入点取右键点到的位置。
     let caret = null;
     if (!hasSelection) {
@@ -2115,7 +3279,7 @@
     }
     e.preventDefault();
     e.stopPropagation();
-    showCtxMenu(e.clientX, e.clientY, 'text', { range, chkEls, strikeEl, subEl, codeEl, caret });
+    showCtxMenu(e.clientX, e.clientY, 'text', { range, chkEls, strikeEl, subEl, codeEl, caret, linkEl });
   });
 
   // --- 添加子页面 / 进出子页面 ------------------------------------------------------
@@ -2241,6 +3405,29 @@
     const note = getViewNote();
     if (note && note.parentId) navigateTo(note.parentId, 'out');
   }
+
+  // 点网页链接＝用系统默认浏览器打开。拖着用鼠标选字时不打开，免得刚划完就跳走。
+  let noteLinkDown = null;
+  editor.addEventListener('mousedown', (e) => {
+    const a = e.target.closest && e.target.closest('a.note-link, a[href]');
+    noteLinkDown = (e.button === 0 && a && editor.contains(a) && !a.closest('.code-box'))
+      ? { x: e.clientX, y: e.clientY }
+      : null;
+  });
+  editor.addEventListener('click', (e) => {
+    const a = e.target.closest && e.target.closest('a.note-link, a[href]');
+    if (!a || !editor.contains(a) || a.closest('.code-box')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (noteLinkDown) {
+      const dx = e.clientX - noteLinkDown.x;
+      const dy = e.clientY - noteLinkDown.y;
+      noteLinkDown = null;
+      if (dx * dx + dy * dy > 25) return;
+    }
+    const href = normalizeHref(a.getAttribute('href') || '');
+    if (href) window.notesAPI.openExternal(href);
+  });
 
   // 点 ↗ ＝进子页面；点链接文字本身是放光标改字，按住 Ctrl 点文字也能进。
   editor.addEventListener('click', (e) => {
@@ -2540,21 +3727,23 @@
     return lines.filter((l) => l.textContent.trim() !== '' || l.querySelector('img'));
   }
 
+  function makeChecklistItem(content, checked) {
+    const item = document.createElement('div');
+    item.className = checked ? 'chk-item checked' : 'chk-item';
+    const box = document.createElement('span');
+    box.className = 'chk-box';
+    box.contentEditable = 'false';
+    const text = document.createElement('span');
+    text.className = 'chk-text';
+    if (content) text.appendChild(content);
+    item.appendChild(box);
+    item.appendChild(text);
+    return item;
+  }
+
   function buildChecklistFragment(lines) {
     const out = document.createDocumentFragment();
-    for (const line of lines) {
-      const item = document.createElement('div');
-      item.className = 'chk-item';
-      const box = document.createElement('span');
-      box.className = 'chk-box';
-      box.contentEditable = 'false';
-      const text = document.createElement('span');
-      text.className = 'chk-text';
-      text.appendChild(line);
-      item.appendChild(box);
-      item.appendChild(text);
-      out.appendChild(item);
-    }
+    for (const line of lines) out.appendChild(makeChecklistItem(line));
     return out;
   }
 
@@ -2578,6 +3767,94 @@
     handleEditorInput();
   }
 
+  function placeCaretAtTextOffset(root, offset) {
+    const sel = window.getSelection();
+    const range = document.createRange();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let acc = 0;
+    let node;
+    while ((node = walker.nextNode())) {
+      const next = acc + node.data.length;
+      if (offset <= next) {
+        range.setStart(node, offset - acc);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        return;
+      }
+      acc = next;
+    }
+    range.selectNodeContents(root);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  // 勾选项是 display:flex，浏览器默认回车会把新块插在同一行里（方框右边），
+  // 看起来就像换行失败。这里自己处理：回车在下面新建一条勾选项；空条目再
+  // 回车则拆回普通空行，跟序号接龙收尾一样。Shift+Enter 只在本条里折行。
+  editor.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+    const sel = window.getSelection();
+    if (!sel.rangeCount || !editor.contains(sel.anchorNode)) return;
+    const anchorEl = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+    const item = anchorEl && anchorEl.closest('.chk-item');
+    if (!item || !editor.contains(item)) return;
+    const textEl = item.querySelector('.chk-text');
+    if (!textEl) return;
+    e.preventDefault();
+
+    if (e.shiftKey) {
+      document.execCommand('insertLineBreak');
+      handleEditorInput();
+      return;
+    }
+
+    let range = sel.getRangeAt(0);
+    const nodeIn = (n) => n === textEl || textEl.contains(n);
+    if (!nodeIn(range.startContainer) || !nodeIn(range.endContainer)) {
+      range = document.createRange();
+      range.selectNodeContents(textEl);
+      range.collapse(false);
+    }
+    if (!range.collapsed) range.deleteContents();
+
+    const tailRange = document.createRange();
+    tailRange.setStart(range.endContainer, range.endOffset);
+    tailRange.setEnd(textEl, textEl.childNodes.length);
+    const tail = tailRange.extractContents();
+
+    const headText = textEl.textContent;
+    const m = headText.match(NUM_RE);
+    const headBody = m ? headText.slice(m[0].length) : headText;
+    const tailEmpty = !tail.textContent.trim() && !tail.querySelector('img, .code-box');
+    const headEmpty = !headBody.trim() && !textEl.querySelector('img, .code-box');
+
+    if (headEmpty && tailEmpty) {
+      const div = document.createElement('div');
+      div.appendChild(document.createElement('br'));
+      item.replaceWith(div);
+      const caret = document.createRange();
+      caret.setStart(div, 0);
+      caret.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(caret);
+      handleEditorInput();
+      return;
+    }
+
+    const prefix = m ? `${Number(m[1]) + 1}.${m[2] || ' '}` : '';
+    if (prefix) tail.insertBefore(document.createTextNode(prefix), tail.firstChild);
+    const next = makeChecklistItem(tail);
+    if (!next.querySelector('.chk-text').childNodes.length) {
+      next.querySelector('.chk-text').appendChild(document.createElement('br'));
+    }
+    item.after(next);
+    placeCaretAtTextOffset(next.querySelector('.chk-text'), prefix.length);
+    renumberAroundCaret();
+    handleEditorInput();
+  });
+
   // 点方框本身＝打勾/取消打勾，跟右键菜单是两件事：右键管"变成/变回勾选项"，
   // 左键点方框管"勾还是不勾"。
   editor.addEventListener('click', (e) => {
@@ -2597,10 +3874,73 @@
 
   // Ctrl+1/2/3（或设置面板里改过的组合键）套三档标题。只在正文本身有焦点时
   // 生效——搜索框、标题输入框、录制组合键弹窗开着的时候都不该被这个劫持。
+  // 再按一次同一档要回到正文：不能靠 queryCommandValue + formatBlock('P')，
+  // Chrome 里前者经常读不到当前是 H1/H2/H3，后者把标题改成 P 也常常不生效。
+  function headingOf(node) {
+    let el = node && (node.nodeType === 1 ? node : node.parentElement);
+    while (el && el !== editor) {
+      if (el.tagName === 'H1' || el.tagName === 'H2' || el.tagName === 'H3') return el;
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  function retag(el, tagName) {
+    const next = document.createElement(tagName);
+    while (el.firstChild) next.appendChild(el.firstChild);
+    el.replaceWith(next);
+    return next;
+  }
+
+  // 用标题块里的字符偏移记选区，换标签后按同样位置还原，避免选中被丢掉。
+  function selectionOffsetsIn(root, range) {
+    const pre = document.createRange();
+    pre.selectNodeContents(root);
+    pre.setEnd(range.startContainer, range.startOffset);
+    const start = pre.toString().length;
+    pre.selectNodeContents(root);
+    pre.setEnd(range.endContainer, range.endOffset);
+    return { start, end: pre.toString().length };
+  }
+
+  function restoreOffsetsIn(root, start, end) {
+    const range = document.createRange();
+    const put = (offset, which) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let acc = 0;
+      let node;
+      while ((node = walker.nextNode())) {
+        const next = acc + node.data.length;
+        if (offset <= next) {
+          range[which](node, offset - acc);
+          return true;
+        }
+        acc = next;
+      }
+      range[which](root, root.childNodes.length);
+      return false;
+    };
+    put(start, 'setStart');
+    put(end, 'setEnd');
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
   function applyHeading(action) {
     const tag = HEADING_TAGS[action];
-    const current = (document.queryCommandValue('formatBlock') || '').replace(/[<>]/g, '').toUpperCase();
-    document.execCommand('formatBlock', false, current === tag ? 'P' : tag);
+    const sel = window.getSelection();
+    if (!sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    const heading = headingOf(range.startContainer);
+    if (heading && heading.contains(range.endContainer)) {
+      const offsets = selectionOffsetsIn(heading, range);
+      const next = retag(heading, heading.tagName === tag ? 'div' : tag.toLowerCase());
+      restoreOffsetsIn(next, offsets.start, offsets.end);
+    } else {
+      // 第一次套标题走 formatBlock，不要事后改选区，否则会把原来的选中覆盖掉。
+      document.execCommand('formatBlock', false, tag);
+    }
     handleEditorInput();
   }
 
@@ -2628,6 +3968,19 @@
     }
     await window.notesAPI.copyImage(src);
   }
+
+  // 双击图片在缩略图和「尽量放大」之间切换。放大后的上限是当前笔记框
+  //（#editor 可视区域）的宽高，按比例完整放下整张图，再大的原图也不会
+  // 撑出笔记框。窗口或分栏改尺寸时 ResizeObserver 会更新这个上限。
+  function updateNoteImgFullMax() {
+    const cs = getComputedStyle(editor);
+    const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+    // 图片本身还有 margin: 8px 0，不扣掉的话放大后会比框高出一截。
+    const h = Math.max(0, editor.clientHeight - padY - 16);
+    editor.style.setProperty('--note-img-full-max-h', h + 'px');
+  }
+  new ResizeObserver(updateNoteImgFullMax).observe(editor);
+  updateNoteImgFullMax();
 
   editor.addEventListener('dblclick', (e) => {
     if (e.target.tagName === 'IMG') {
@@ -2670,12 +4023,18 @@
     if (folder) {
       note.folderId = folder.id;
       if (folder.collapsed) folder.collapsed = false;
+      touchFolder(folder.id);
     }
     state.notes.unshift(note);
     state.selectedId = note.id;
     state.viewId = note.id;
     scheduleSave();
     renderList(searchInput.value);
+    if (!folderId) {
+      if (sidebarPage !== 'unfiled') setSidebarPage('unfiled', true);
+    } else if (sidebarPage !== 'projects') {
+      setSidebarPage('projects', true);
+    }
     renderEditor();
     editorHeading.focus();
     if (collapseDelay != null && window.shellAPI) window.shellAPI.collapseSide(collapseDelay);
@@ -2686,12 +4045,70 @@
 
   // 鼠标在行里的位置（百分比）写到那一行上，光斑就停在指针处、跟着滑。
   // 委托在列表上而不是每行各挂一个：renderList 随时整份重建。
-  noteList.addEventListener('mousemove', (e) => {
+  sbStage.addEventListener('mousemove', (e) => {
     const tile = e.target.closest('.note-row, .folder-row');
     if (!tile) return;
     const r = tile.getBoundingClientRect();
     tile.style.setProperty('--mx', `${((e.clientX - r.left) / r.width * 100).toFixed(1)}%`);
     tile.style.setProperty('--my', `${((e.clientY - r.top) / r.height * 100).toFixed(1)}%`);
+  });
+
+  if (typeof ResizeObserver === 'function' && sbStage) {
+    new ResizeObserver(() => syncSidebarHalf()).observe(sbStage);
+  }
+  // 只在左侧栏里横滑翻页：向左滑进项目页，向右滑回未分组。
+  // 位移至少 64px，且水平距离至少是垂直的 2 倍，避免滚动或点按误翻。
+  let sidebarSwipe = null;
+  const swipeIgnore = (el) => !!(el && el.closest && el.closest('input, textarea, button, .sb-add, .ctx-menu, .pdlg, .setpop'));
+  sidebar.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || swipeIgnore(e.target)) return;
+    if (sidebar.getBoundingClientRect().width < 40) return;
+    if (sidebarFlipping) {
+      clearTimeout(sidebarFlipTimer);
+      sidebarFlipping = false;
+    }
+    sidebarSwipe = { id: e.pointerId, x: e.clientX, y: e.clientY, armed: false, startPage: sidebarPage };
+  });
+  sidebar.addEventListener('pointermove', (e) => {
+    if (!sidebarSwipe || e.pointerId !== sidebarSwipe.id) return;
+    const dx = e.clientX - sidebarSwipe.x;
+    const dy = e.clientY - sidebarSwipe.y;
+    if (!sidebarSwipe.armed) {
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+      if (Math.abs(dx) < Math.abs(dy) * 2) { sidebarSwipe = null; return; }
+      sidebarSwipe.armed = true;
+      try { sidebar.setPointerCapture(e.pointerId); } catch (_) {}
+      sbStage.classList.remove('flat');
+      sbCube.style.transition = 'none';
+    }
+    const width = Math.max(sbStage.clientWidth, 1);
+    const base = sidebarSwipe.startPage === 'projects' ? -90 : 0;
+    const rot = Math.max(-90, Math.min(0, base + (dx / width) * 90));
+    sbCube.style.setProperty('--sb-rot', rot + 'deg');
+  });
+  function endSidebarSwipe(e, cancelled) {
+    if (!sidebarSwipe || (e && e.pointerId !== sidebarSwipe.id)) return;
+    const dx = e ? (e.clientX - sidebarSwipe.x) : 0;
+    const dy = e ? (e.clientY - sidebarSwipe.y) : 0;
+    const armed = sidebarSwipe.armed;
+    const startPage = sidebarSwipe.startPage;
+    sidebarSwipe = null;
+    sbCube.style.transition = '';
+    if (!armed || cancelled) {
+      applySidebarPage(false);
+      return;
+    }
+    const goProjects = startPage === 'unfiled' && dx <= -SWIPE_MIN_DX && Math.abs(dx) >= 2 * Math.abs(dy);
+    const goUnfiled = startPage === 'projects' && dx >= SWIPE_MIN_DX && Math.abs(dx) >= 2 * Math.abs(dy);
+    if (goProjects) setSidebarPage('projects', true);
+    else if (goUnfiled) setSidebarPage('unfiled', true);
+    else applySidebarPage(false);
+  }
+  sidebar.addEventListener('pointerup', (e) => endSidebarSwipe(e, false));
+  sidebar.addEventListener('pointercancel', (e) => endSidebarSwipe(e, true));
+  sidebar.addEventListener('dragstart', (e) => {
+    if (sidebarSwipe && sidebarSwipe.armed) e.preventDefault();
+    else sidebarSwipe = null;
   });
   searchInput.addEventListener('input', () => renderList(searchInput.value));
 
@@ -2706,10 +4123,12 @@
     if (s && s.headingKeys && typeof s.headingKeys === 'object') {
       state.settings.headingKeys = { ...DEFAULT_HEADING_KEYS, ...s.headingKeys };
     }
+    defaultTextManagerOn = !!(s && s.defaultTextManager);
+    setAssocSwitch(defaultTextManagerOn, false);
     return s || {};
   }).catch((err) => { console.error('读取快捷键设置失败', err); return {}; });
 
-  Promise.all([window.notesAPI.load(), settingsLoaded]).then(([data, settings]) => {
+  Promise.all([window.notesAPI.load(), settingsLoaded]).then(async ([data, settings]) => {
     state.notes = (data && data.notes) || [];
     state.folders = (data && data.folders) || [];
     // 旧版本标题存在 note.title/titleManual 上，标题栏拆成第一行输入框
@@ -2736,12 +4155,31 @@
       }
     }
     // 上次停在子页面里的话也直接回到那个子页面，左边高亮它所属的顶层文本。
-    const last = settings.lastNoteId && state.notes.find((n) => n.id === settings.lastNoteId);
+    const last = settings.lastNoteId && (state.notes.find((n) => n.id === settings.lastNoteId) || null);
     if (last) state.selectedId = rootOf(last).id;
     state.viewId = last ? last.id : state.selectedId;
     UNFILED.collapsed = !!settings.unfiledCollapsed;
+    dayCounter.openDays = Number(settings.openDays) || 0;
+    dayCounter.lastOpenDay = settings.lastOpenDay || '';
+    archiveNotice = Array.isArray(settings.archiveNotice) ? settings.archiveNotice : [];
+    if (settings.sidebarPage === 'projects') sidebarPage = 'projects';
+    const rememberedFiles = Array.isArray(settings.openFilePaths) ? settings.openFilePaths : [];
+    if (rememberedFiles.length) await openExternalFiles(rememberedFiles, false);
+    if (settings.lastNoteId && findNote(settings.lastNoteId)) {
+      const n = findNote(settings.lastNoteId);
+      state.selectedId = isFileNote(n) ? n.id : rootOf(n).id;
+      state.viewId = n.id;
+    }
+    const pendingFiles = (window.appAPI && window.appAPI.takePendingOpenFiles)
+      ? await window.appAPI.takePendingOpenFiles()
+      : [];
+    if (pendingFiles && pendingFiles.length) await openExternalFiles(pendingFiles, true);
     renderList('');
+    applySidebarPage(false);
     renderEditor();
+    // 开机日 +1、收走闲置文件夹；上次弹窗没确认就关了的，这里补弹。
+    sweepIdleFolders();
+    setInterval(sweepIdleFolders, 3600000);
     // 带 --new-note 启动的：数据载好、列表画完再新建，不然会被后面的载入覆盖
     // 刚启动：窗口这时多半还没显示出来，等它可见了再多停一会儿才收侧栏
     window.appAPI.takePendingNewNote().then((p) => {
@@ -2759,4 +4197,45 @@
   // 已经开着时从任务栏 / 桌面小家再点"新建笔记"：窗口先跳到前面，落定了再收侧栏
   const EXTERNAL_COLLAPSE_DELAY = 500;
   window.appAPI.onNewNote(() => createNote(undefined, EXTERNAL_COLLAPSE_DELAY));
+  if (window.appAPI && window.appAPI.onOpenFiles) {
+    window.appAPI.onOpenFiles((paths) => { openExternalFiles(paths, true); });
+  }
+
+  if (fileText) {
+    fileText.addEventListener('input', () => scheduleFileSave(getViewNote()));
+    fileText.addEventListener('scroll', syncFileScroll);
+    fileText.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey) return;
+      e.preventDefault();
+      const start = fileText.selectionStart, end = fileText.selectionEnd;
+      const v = fileText.value;
+      fileText.value = v.slice(0, start) + '\t' + v.slice(end);
+      fileText.selectionStart = fileText.selectionEnd = start + 1;
+      scheduleFileSave(getViewNote());
+    });
+  }
+  window.addEventListener('blur', () => {
+    const n = getViewNote();
+    if (isFileNote(n)) flushFileSave(n).catch((err) => console.error('失焦保存失败', err));
+  });
+  window.addEventListener('beforeunload', () => {
+    const n = getViewNote();
+    if (isFileNote(n)) flushFileSave(n);
+  });
+
+  // 从资源管理器拖文件到窗口：跟命令行打开同一条路径。
+  document.addEventListener('dragover', (e) => {
+    if (draggingNoteId) return;
+    const items = e.dataTransfer && e.dataTransfer.items;
+    if (items && [...items].some((it) => it.kind === 'file')) e.preventDefault();
+  });
+  document.addEventListener('drop', (e) => {
+    if (draggingNoteId) return;
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (!files || !files.length) return;
+    const paths = [...files].map((f) => f.path).filter(Boolean);
+    if (!paths.length) return;
+    e.preventDefault();
+    openExternalFiles(paths, true);
+  });
 })();
