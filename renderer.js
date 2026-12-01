@@ -1475,12 +1475,16 @@
 
 
   function pickFallbackNote(exceptId) {
-    const files = (state.openFiles || []).filter((n) => n.id !== exceptId)
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-    if (files[0]) return files[0];
-    const rest = state.notes.filter((n) => !n.archived && !n.parentId && n.id !== exceptId)
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-    return rest[0] || null;
+    // 关掉/删掉当前这条后，选可见列表里相邻的下一条；没有下一条就选上一条。
+    const primary = sidebarPage === 'projects' ? noteListProjects : noteListUnfiled;
+    const secondary = sidebarPage === 'projects' ? noteListUnfiled : noteListProjects;
+    const idsOf = (root) => [...root.querySelectorAll('.note-row')].map((el) => el.dataset.id).filter(Boolean);
+    const ids = idsOf(primary);
+    const list = ids.includes(exceptId) ? ids : idsOf(secondary);
+    const at = list.indexOf(exceptId);
+    if (at < 0) return null;
+    const nextId = list[at + 1] || list[at - 1];
+    return nextId ? findNote(nextId) : null;
   }
 
   function persistOpenFiles() {
