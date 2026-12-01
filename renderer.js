@@ -615,8 +615,8 @@
       if (!q) return true;
       return ((n.heading || '') + ' ' + (n.content || '')).toLowerCase().includes(q);
     });
+    // 从外面打开的文件按打开先后排到未分组列表末尾，不和已有笔记按更新时间混排。
     unfiled.push(...fileItems);
-    unfiled.sort((a, b) => b.updatedAt - a.updatedAt);
     const folders = state.folders.slice().sort((a, b) => a.createdAt - b.createdAt);
 
     fillUnfiledList(unfiled, q, shown.length === 0 && sorted.length === 0 && !(state.openFiles || []).length);
