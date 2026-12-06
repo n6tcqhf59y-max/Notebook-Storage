@@ -29,7 +29,12 @@ const EXECUTABLE_EXTENSIONS = [
   '.pif', '.cpl', '.msc', '.hta', '.jse',
   '.application', '.gadget',
 ];
-const OPEN_WITH_ONLY_EXTENSIONS = ['.bat', '.cmd', '.ps1', '.sh'];
+// Intentionally empty: never register script/executable types even as
+// "Open with" options. Putting NotebookStorage.TextFile into
+// HKCU\Software\Classes\.bat\OpenWithProgids made Windows show an
+// "Open with" chooser for .bat / .lnk->.bat after reboot whenever this
+// app re-registered associations. Notes app must not claim .bat/.cmd/.ps1/.sh.
+const OPEN_WITH_ONLY_EXTENSIONS = [];
 const SYSTEM_DEFAULT_PROGID = { '.bat': 'batfile', '.cmd': 'cmdfile' };
 
 function isExecutableExt(ext) {
@@ -142,6 +147,7 @@ function registerAssociations(opts) {
   const openWith = openWithExtensions(opts);
   const extList = exts.map((e) => e.replace(/'/g, "''")).join("','");
   const openWithList = openWith.map((e) => e.replace(/'/g, "''")).join("','");
+  const execList = EXECUTABLE_EXTENSIONS.map((e) => e.replace(/'/g, "''")).join("','");
   const script = `
 $ErrorActionPreference = 'Stop'
 $progid = '${k.progid.replace(/'/g, "''")}'
@@ -152,6 +158,7 @@ $cmd = '${cmd}'
 $icon = '${icon}'
 $exts = @('${extList}')
 $openWith = @('${openWithList}')
+$execExts = @('${execList}')
 New-Item -Path $progid -Force | Out-Null
 Set-ItemProperty -Path $progid -Name '(default)' -Value '${APP_NAME} 文本文件'
 New-Item -Path "$progid\\DefaultIcon" -Force | Out-Null
@@ -162,6 +169,10 @@ foreach ($ext in $openWith) {
   $ow = Join-Path $classes ($ext + '\\OpenWithProgids')
   New-Item -Path $ow -Force | Out-Null
   New-ItemProperty -Path $ow -Name '${PROGID}' -PropertyType String -Value '' -Force | Out-Null
+}
+foreach ($ext in $execExts) {
+  $ow = Join-Path $classes ($ext + '\\OpenWithProgids')
+  if (Test-Path $ow) { Remove-ItemProperty -Path $ow -Name '${PROGID}' -ErrorAction SilentlyContinue }
 }
 New-Item -Path $cap -Force | Out-Null
 Set-ItemProperty -Path $cap -Name 'ApplicationName' -Value '${APP_NAME}'
@@ -536,8 +547,38 @@ function restoreUserChoiceDefaults(opts) {
   return { restored: actions.length, failed, results, previous: saved };
 }
 
+function stripExecutableOpenWithProgids(opts) {
+  const k = keys(opts);
+  const extList = EXECUTABLE_EXTENSIONS.map((e) => e.replace(/'/g, "''")).join("','");
+  const script = `
+$ErrorActionPreference = 'Continue'
+$classes = '${k.classes.replace(/'/g, "''")}'
+$exts = @('${extList}')
+$removed = @()
+foreach ($ext in $exts) {
+  $ow = Join-Path $classes ($ext + '\\OpenWithProgids')
+  if (Test-Path $ow) {
+    $props = Get-ItemProperty -Path $ow -ErrorAction SilentlyContinue
+    if ($props -and ($props.PSObject.Properties.Name -contains '${PROGID}')) {
+      Remove-ItemProperty -Path $ow -Name '${PROGID}' -ErrorAction SilentlyContinue
+      $removed += $ext
+    }
+  }
+}
+if ($removed.Count) { $removed -join ',' } else { 'NONE' }
+`;
+  const r = ps(script);
+  const out = (r.stdout || '').trim().split(/\r?\n/).pop() || 'NONE';
+  return {
+    removed: out === 'NONE' ? [] : out.split(',').filter(Boolean),
+    status: r.status,
+    stderr: r.stderr || '',
+  };
+}
+
 function withdrawExecutableDefaults(opts) {
   if (!usesRealFileExts(opts)) return { skipped: true, reason: 'testRoot' };
+  const openWithStrip = stripExecutableOpenWithProgids(opts);
   const exts = EXECUTABLE_EXTENSIONS.slice();
   const current = readEffectiveProgIds(Object.assign({}, opts, { extensions: exts }));
   const saved = loadPreviousDefaults(opts);
@@ -566,6 +607,7 @@ function withdrawExecutableDefaults(opts) {
     actions,
     results,
     skipped,
+    openWithStrip,
   };
 }
 
@@ -608,5 +650,6 @@ module.exports = {
   defaultExtensions,
   openWithExtensions,
   withdrawExecutableDefaults,
+  stripExecutableOpenWithProgids,
   collectOpenFiles,
 };
