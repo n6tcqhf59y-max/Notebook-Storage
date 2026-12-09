@@ -79,7 +79,11 @@
   function computeTitle(note) {
     const heading = (note.heading || '').trim();
     if (heading) return heading.slice(0, 200);
-    return deriveTitleFromText(plainTextFromHTML(note.content));
+    const hit = titleCache.get(note);
+    if (hit && hit.content === note.content) return hit.title;
+    const title = firstLineFromHTML(note.content);
+    titleCache.set(note, { content: note.content, title });
+    return title;
   }
 
   function plainTextFromHTML(html) {
@@ -96,6 +100,28 @@
     const text = tmp.innerText;
     document.body.removeChild(tmp);
     return text;
+  }
+
+  // 列表标题只要正文第一行。plainTextFromHTML 会把整篇 HTML（含 data URL 图片）
+  // 插进文档再读 innerText，等于把每篇无标题笔记都排版一遍。点开任意一篇都会
+  // 走 renderList，所以第一下要付出全部排版，同一篇内容再点一次浏览器热了才稍快。
+  // 这里只抽第一行文字，不创建 DOM、不解码图片。
+  const titleCache = new WeakMap();
+  function firstLineFromHTML(html) {
+    let s = String(html || '');
+    s = s.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<style[\s\S]*?<\/style>/gi, '');
+    s = s.replace(/<img\b[^>]*>/gi, '').replace(/<!--[\s\S]*?-->/g, '');
+    s = s.replace(/<br\s*\/?>/gi, '\n');
+    s = s.replace(/<\/(div|p|h1|h2|h3|li|tr|blockquote|pre|table)>/gi, '\n');
+    s = s.replace(/<[^>]+>/g, '');
+    s = s.replace(/&nbsp;/gi, '\u00a0')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n))
+      .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)));
+    return deriveTitleFromText(s);
   }
 
   function isFileNote(note) { return !!(note && note.filePath); }
