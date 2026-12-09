@@ -1,4 +1,19 @@
 const { app, BrowserWindow, ipcMain, screen, desktopCapturer, clipboard, nativeImage, powerMonitor, shell, net } = require('electron');
+
+// 锁要在后面加载 koffi、壁纸之前拿走。第二次点击如果赶在窗口创建之前，
+// 只记下来，等窗口一建出来就显示；以前这里直接 return，那些点击就丢了，
+// 窗口又是 show:false，人就只能一直点到某一次正好赶上。
+let pendingReveal = false;
+const earlyArgvs = [];
+let onSecondInstance = null;
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) app.exit(0);
+app.on('second-instance', (_e, argv) => {
+  pendingReveal = true;
+  if (Array.isArray(argv)) earlyArgvs.push(argv);
+  if (onSecondInstance) onSecondInstance();
+});
+
 const path = require('path');
 const fs = require('fs/promises');
 const fsSync = require('fs');
@@ -732,9 +747,11 @@ function createWindow() {
     // 等窗口真正落到目标屏、DPI上下文确定后又按目标屏缩放比例再纠正一次，
     // 两次换算叠加就让窗口比记住的尺寸大了一圈——而且每次关闭都会把这个
     // 走样后的尺寸当成"用户当前尺寸"存回去，越开越大。
-    // 先隐藏创建，等 ready-to-show（DPI上下文已经落定）后把矩形原样摆一遍
-    // 再显示，就不会吃到这次二次换算。
-    show: hideForTest ? false : !saved,
+    // 以前有记住的位置时 show:false，要等 ready-to-show 才显示。第一次绘制如果
+    // 被 GPU / 透明窗口拖住，窗口就一直不出现，只有之后的 second-instance 调
+    // 了 show() 才看得到。先显示，等 DPI 落定再把记住的矩形摆回去；在那之前
+    // 不把走样的尺寸写进设置。
+    show: hideForTest ? false : true,
     minWidth: 640,
     minHeight: 420,
     // 任务栏和 Alt+Tab 里显示的就是它。用 .ico 而不是 .png：appicon.png 是
@@ -759,11 +776,14 @@ function createWindow() {
   });
   win.loadFile('index.html');
 
+  // 有记住的矩形时，先别把构造出来的尺寸当作用户的尺寸存回去。
+  let boundsSettled = !saved;
   if (saved) {
     win.once('ready-to-show', () => {
       if (!win || win.isDestroyed()) return;
       win.setBounds(saved);
-      if (!hideForTest) win.show();
+      boundsSettled = true;
+      if (!hideForTest && !win.isVisible()) win.show();
     });
   }
 
@@ -780,6 +800,7 @@ function createWindow() {
   // --- 窗口矩形记忆 -------------------------------------------------------
   let boundsSaveTimer = null;
   const rememberBounds = () => {
+    if (!boundsSettled) return;
     clearTimeout(boundsSaveTimer);
     boundsSaveTimer = setTimeout(() => {
       // 最大化/最小化状态下的矩形不是用户想记住的那个尺寸，
@@ -803,6 +824,7 @@ function createWindow() {
   win.on('unmaximize', () => pushGeometry());
   win.on('close', () => {
     clearTimeout(boundsSaveTimer);
+    if (!boundsSettled) return;
     if (!win.isMaximized() && !win.isMinimized()) saveSettings({ winBounds: win.getBounds() });
   });
 
@@ -1103,30 +1125,44 @@ function requestOpenFiles(files) {
 ipcMain.handle('app:takePendingNewNote', () => { const p = pendingNewNote; pendingNewNote = false; return p; });
 ipcMain.handle('app:takePendingOpenFiles', () => { const p = pendingOpenFiles.slice(); pendingOpenFiles = []; return p; });
 
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) app.quit();
-app.on('second-instance', (_e, argv) => {
-  const files = argvOpenFiles(argv);
-  if (files.length) requestOpenFiles(files);
-  if (argv.includes(NEW_NOTE_ARG)) requestNewNote();
-  if (!win || win.isDestroyed()) return;
+function flushSecondInstance() {
+  const argvs = earlyArgvs.splice(0);
+  for (const argv of argvs) {
+    const files = argvOpenFiles(argv);
+    if (files.length) requestOpenFiles(files);
+    if (argv.includes(NEW_NOTE_ARG)) requestNewNote();
+  }
+  if (!pendingReveal || !win || win.isDestroyed()) return;
+  if (process.argv.includes('--nb-hidden-test')) return;
+  pendingReveal = false;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
-});
+}
+onSecondInstance = flushSecondInstance;
 
-if (gotLock) app.whenReady().then(() => {
+app.whenReady().then(() => {
   // 开发态 execPath 是 electron.exe，要把应用目录一起带上；打包后 execPath 就是本程序
-  app.setUserTasks([{
-    program: process.execPath,
-    arguments: isPackedAsar({ execPath: process.execPath }) ? NEW_NOTE_ARG : `"${app.getAppPath()}" ${NEW_NOTE_ARG}`,
-    iconPath: process.execPath,
-    iconIndex: 0,
-    title: '新建笔记',
-    description: '打开笔记收纳并新建一条笔记',
-  }]);
+  // 跳转列表失败不能挡住窗口。Linux 上没有这个 API，抛出会让 whenReady
+  // 停在创建窗口之前，后面的点击又因为窗口还不存在而被丢掉。
+  try {
+    if (typeof app.setUserTasks === 'function') {
+      app.setUserTasks([{
+        program: process.execPath,
+        arguments: isPackedAsar({ execPath: process.execPath }) ? NEW_NOTE_ARG : `"${app.getAppPath()}" ${NEW_NOTE_ARG}`,
+        iconPath: process.execPath,
+        iconIndex: 0,
+        title: '新建笔记',
+        description: '打开笔记收纳并新建一条笔记',
+      }]);
+    }
+  } catch (err) {
+    logError('setUserTasks', err);
+  }
   watchRemote();
   createWindow();
+  // 窗口创建前到的点击：文件参数已经排队，这里把窗口带到前面。
+  flushSecondInstance();
   // 文件关联仍会在每次启动时修一次，但不再堵在窗口前面。
   scheduleStartupAssociations();
   watchDisplays();
