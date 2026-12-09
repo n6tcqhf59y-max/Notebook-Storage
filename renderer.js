@@ -102,26 +102,108 @@
     return text;
   }
 
-  // 列表标题只要正文第一行。plainTextFromHTML 会把整篇 HTML（含 data URL 图片）
-  // 插进文档再读 innerText，等于把每篇无标题笔记都排版一遍。点开任意一篇都会
-  // 走 renderList，所以第一下要付出全部排版，同一篇内容再点一次浏览器热了才稍快。
-  // 这里只抽第一行文字，不创建 DOM、不解码图片。
+  // 列表标题只要正文第一行。冷启动时 WeakMap 是空的，整篇替换会把 data URL
+  // 和第一行之后的正文都扫一遍。这里读到第一行非空文字就停，图片、script、
+  // style、注释整段跳过，不创建 DOM。
   const titleCache = new WeakMap();
   function firstLineFromHTML(html) {
-    let s = String(html || '');
-    s = s.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<style[\s\S]*?<\/style>/gi, '');
-    s = s.replace(/<img\b[^>]*>/gi, '').replace(/<!--[\s\S]*?-->/g, '');
-    s = s.replace(/<br\s*\/?>/gi, '\n');
-    s = s.replace(/<\/(div|p|h1|h2|h3|li|tr|blockquote|pre|table)>/gi, '\n');
-    s = s.replace(/<[^>]+>/g, '');
-    s = s.replace(/&nbsp;/gi, '\u00a0')
-      .replace(/&amp;/gi, '&')
-      .replace(/&lt;/gi, '<')
-      .replace(/&gt;/gi, '>')
-      .replace(/&quot;/gi, '"')
-      .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n))
-      .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)));
-    return deriveTitleFromText(s);
+    const s = String(html || '');
+    const n = s.length;
+    let i = 0;
+    let out = '';
+
+    // 只解码已经收集到的第一行，顺序和原先的整篇替换一致。
+    // 空行要和「新文本」分开，所以这里先看有没有字，再交给 deriveTitleFromText。
+    const firstLine = (text) => {
+      const decoded = text
+        .replace(/&nbsp;/gi, '\u00a0')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(+d))
+        .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+      const hasLine = decoded.split('\n').some((part) => part.trim());
+      return hasLine ? deriveTitleFromText(decoded) : '';
+    };
+
+    const lowerAt = (pos) => {
+      const c = s[pos];
+      return c >= 'A' && c <= 'Z' ? String.fromCharCode(c.charCodeAt(0) + 32) : c;
+    };
+    const startsTag = (name) => {
+      const lit = '<' + name;
+      if (i + lit.length > n) return false;
+      for (let k = 0; k < lit.length; k++) if (lowerAt(i + k) !== lit[k]) return false;
+      if (name === 'img') {
+        const next = s[i + lit.length];
+        if (next && /[A-Za-z0-9_]/.test(next)) return false;
+      }
+      return true;
+    };
+    const findClose = (needle, from) => {
+      const len = needle.length;
+      for (let p = from; p <= n - len; p++) {
+        let ok = true;
+        for (let k = 0; k < len; k++) if (lowerAt(p + k) !== needle[k]) { ok = false; break; }
+        if (ok) return p;
+      }
+      return -1;
+    };
+
+    while (i < n) {
+      if (s[i] !== '<') {
+        const lt = s.indexOf('<', i);
+        const end = lt < 0 ? n : lt;
+        const nl = s.indexOf('\n', i);
+        if (nl >= 0 && nl < end) {
+          out += s.slice(i, nl);
+          const ready = firstLine(out);
+          if (ready) return ready;
+          out += '\n';
+          i = nl + 1;
+          continue;
+        }
+        out += s.slice(i, end);
+        i = end;
+        continue;
+      }
+
+      if (s.startsWith('<!--', i)) {
+        const end = s.indexOf('-->', i + 4);
+        if (end < 0) {
+          const gt = s.indexOf('>', i);
+          if (gt < 0) { out += s.slice(i); break; }
+          i = gt + 1;
+          continue;
+        }
+        i = end + 3;
+        continue;
+      }
+
+      if (startsTag('script')) {
+        const close = findClose('</script>', i + 7);
+        if (close >= 0) { i = close + '</script>'.length; continue; }
+      } else if (startsTag('style')) {
+        const close = findClose('</style>', i + 6);
+        if (close >= 0) { i = close + '</style>'.length; continue; }
+      } else if (startsTag('img')) {
+        const gt = s.indexOf('>', i);
+        if (gt >= 0) { i = gt + 1; continue; }
+      }
+
+      const gt = s.indexOf('>', i);
+      if (gt < 0) { out += s.slice(i); break; }
+      const tag = s.slice(i, gt + 1);
+      i = gt + 1;
+      if (/^<br\s*\/?>$/i.test(tag) || /^<\/(div|p|h1|h2|h3|li|tr|blockquote|pre|table)>$/i.test(tag)) {
+        const ready = firstLine(out);
+        if (ready) return ready;
+        out += '\n';
+      }
+    }
+
+    return firstLine(out) || '新文本';
   }
 
   function isFileNote(note) { return !!(note && note.filePath); }
