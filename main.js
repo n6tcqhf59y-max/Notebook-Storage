@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs/promises');
 const fsSync = require('fs');
 const { fork } = require('child_process');
-const { TEXT_EXTENSIONS, collectOpenFiles, registerAssociations, unregisterAssociations, associationStatus, isPackedAsar, repairOpenCommand, enableDefaultManager, disableDefaultManager, withdrawExecutableDefaults } = require('./file-assoc');
+const { TEXT_EXTENSIONS, collectOpenFiles, associationStatus, isPackedAsar } = require('./file-assoc');
 
 if (process.platform === 'win32') {
   try { app.setAppUserModelId('com.zhaoyang.text-manager'); } catch (_) {}
@@ -987,6 +987,22 @@ function runAssocWorker(op, opts) {
   });
 }
 
+// 这几步都会 spawnSync('powershell.exe')，超时 30 秒（设默认打开方式时更长）。
+// 放在创建窗口之前会卡住主进程：窗口还没建出来，第二次点击的 second-instance
+// 也要等这些进程结束才能执行。放到子进程里，窗口和读笔记不用等它。
+function scheduleStartupAssociations() {
+  const opts = assocOpts();
+  opts.defaultTextManager = !!loadSettings().defaultTextManager;
+  runAssocWorker('startup', opts).then((result) => {
+    if (result && result.repair && result.repair.repaired) {
+      logError('repairOpenCommand', new Error('updated file-association command: ' + (result.repair.command || '')));
+    }
+    if (result && result.repairError) logError('repairOpenCommand', new Error(result.repairError));
+    if (result && result.withdrawError) logError('withdrawExecutableDefaults', new Error(result.withdrawError));
+    if (result && result.enableError) logError('enableDefaultManager', new Error(result.enableError));
+  }).catch((err) => logError('startupAssociations', err));
+}
+
 ipcMain.handle('assoc:set', async (_e, on) => {
   const opts = assocOpts();
   try {
@@ -1109,32 +1125,10 @@ if (gotLock) app.whenReady().then(() => {
     title: '新建笔记',
     description: '打开笔记收纳并新建一条笔记',
   }]);
-  try {
-    const repaired = repairOpenCommand(assocOpts());
-    if (repaired && repaired.repaired) {
-      logError('repairOpenCommand', new Error('updated file-association command: ' + (repaired.command || '')));
-    }
-  } catch (err) {
-    logError('repairOpenCommand', err);
-  }
-  // Always drop leftover default claims on executable/script types, even if
-  // the toggle is currently off (a previous version may have set them).
-  try {
-    withdrawExecutableDefaults(assocOpts());
-  } catch (err) {
-    logError('withdrawExecutableDefaults', err);
-  }
-  // Toggle already on: apply current-user defaults on launch so the user
-  // does not have to turn the switch off and on again after this fix.
-  if (loadSettings().defaultTextManager) {
-    try {
-      enableDefaultManager(Object.assign({}, assocOpts(), { skipUcpdProtected: true }));
-    } catch (err) {
-      logError('enableDefaultManager', err);
-    }
-  }
   watchRemote();
   createWindow();
+  // 文件关联仍会在每次启动时修一次，但不再堵在窗口前面。
+  scheduleStartupAssociations();
   watchDisplays();
   watchForeground();
   watchBehind();

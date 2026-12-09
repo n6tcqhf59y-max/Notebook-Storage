@@ -29,9 +29,24 @@ function summarize(on, st) {
 }
 
 function run(op, opts) {
+  const o = opts || {};
   if (op === 'ping') return { ok: true, ping: true };
-  if (op === 'enable') return summarize(true, assoc.enableDefaultManager(opts || {}));
-  if (op === 'disable') return summarize(false, assoc.disableDefaultManager(opts || {}));
+  if (op === 'enable') return summarize(true, assoc.enableDefaultManager(o));
+  if (op === 'disable') return summarize(false, assoc.disableDefaultManager(o));
+  // 启动时的修复和撤回。每一步自己吞掉错误，避免一步失败就跳过后面的。
+  if (op === 'startup') {
+    const out = { ok: true };
+    try { out.repair = assoc.repairOpenCommand(o); }
+    catch (err) { out.repairError = shortError(err); }
+    try { out.withdraw = assoc.withdrawExecutableDefaults(o); }
+    catch (err) { out.withdrawError = shortError(err); }
+    if (o.defaultTextManager) {
+      try {
+        out.enable = summarize(true, assoc.enableDefaultManager(Object.assign({}, o, { skipUcpdProtected: true })));
+      } catch (err) { out.enableError = shortError(err); }
+    }
+    return out;
+  }
   throw new Error('未知的关联操作');
 }
 
